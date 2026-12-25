@@ -94,13 +94,13 @@ final class WindowSwitcher {
             guard let self, self.pending === request else { return }
             self.pending = nil
 
+            let expected = previous.flatMap { target in
+                scan.windows.first { $0.hasNativeWindowID && $0.identity == target }?.identity
+            }
+
             // Only an automatic switch can go stale while the scan is pending.
             var quickTap: (origin: pid_t, deadline: TimeInterval)?
-            var expected: WindowIdentity?
             if let released = request.confirmedAt {
-                if let previous, scan.windows.contains(where: { $0.hasNativeWindowID && $0.identity == previous }) {
-                    expected = previous
-                }
                 let deadline = released + Self.maxReleaseDelay
                 guard let frontmostPID, frontmostPID > 0, self.now() < deadline,
                       let pid = self.currentPID(), self.now() < deadline,
@@ -122,7 +122,7 @@ final class WindowSwitcher {
             // Use the first tap's intended order only for this scan. Do not
             // record a focus event for an AX action that may never run.
             var arriving: WindowIdentity?
-            if let expected, let quickTap, start.window?.pid == quickTap.origin,
+            if let expected, start.window?.pid == frontmostPID,
                self.tracker.focusSnapshot.revision == start.revision,
                windows.first?.identity == start.window,
                let index = windows.firstIndex(where: { $0.identity == expected }), index > 0 {

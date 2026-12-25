@@ -200,6 +200,26 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
         #expect(visible.isEmpty)
     }
 
+    @Test("A second tap that finishes scanning before release highlights the return window",
+          arguments: [true, false])
+    func returnPanel(cycle: Bool) {
+        let switcher = makeSwitcher()
+        let list = [window(1), window(2, pid: 200), window(3)]
+        switcher.begin(mode: .allApps, frontmostPID: 100)
+        switcher.confirm()
+        scans[0](list, 1)
+        time += 0.03
+        switcher.begin(mode: .allApps, frontmostPID: 100)
+        scans[1](list, 1)
+        #expect(visible.map(\.id) == [2, 1, 3])
+        #expect(selectedWindow?.id == 1)
+        #expect(tracker.focusSnapshot.window == list[0].identity)
+        if cycle { switcher.cycle(forward: true) }
+        switcher.confirm()
+        #expect(activated == (cycle ? [2, 3] : [2, 1]))
+        #expect(visible.isEmpty)
+    }
+
     @Test("A cancelled, expired or displaced target cannot change the next selection",
           arguments: ["cancel", "expired", "newOwner", "silentFocus", "externalFocus"])
     func discardedActivation(reason: String) {
