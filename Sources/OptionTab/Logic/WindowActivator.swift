@@ -59,7 +59,7 @@ enum WindowActivator {
         guard let app = NSRunningApplication(processIdentifier: window.pid), !app.isTerminated else { return }
         request.run {
             guard AccessibilityHelper.isAccessibilityGranted else { return }
-            await raise(window, request: request, budget: AXScanBudget(deadline: request.deadline))
+            await raise(window, request: request, budget: .activation(deadline: request.deadline))
         } activateApp: {
             guard !app.isTerminated else { return }
             app.activate(options: [.activateIgnoringOtherApps])

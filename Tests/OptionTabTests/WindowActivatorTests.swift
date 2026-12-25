@@ -3,6 +3,24 @@ import Testing
 
 final class WindowActivatorTests {
 
+    @Test("Targeted AX actions have longer timeouts than scans and reserve the app fallback")
+    func activationTimeout() {
+        let scan = AXScanBudget(seconds: 0.15, start: 1)
+        let tap = AXScanBudget.activation(deadline: 1.35, start: 1)
+        #expect(scan.timeout(at: 1) == 0.05)
+        #expect(tap.timeout(at: 1) == 0.2)
+        #expect(tap.timeout(at: 1.30) == 0.025)
+        #expect(tap.timeout(at: 1.33) == nil)
+        #expect(AXScanBudget.activation(deadline: 1.35, start: 1.34).timeout(at: 1.34) == nil)
+    }
+
+    @Test("A held selection limits AX work without expiring app activation")
+    func explicitActivationTimeout() {
+        let budget = AXScanBudget.activation(deadline: .infinity, start: 1)
+        #expect(budget.timeout(at: 1.4) == 0.2)
+        #expect(budget.timeout(at: 1.6) == nil)
+    }
+
     @MainActor
     @Test("An unavailable AX window still allows activation unless the request was cancelled or expired",
           arguments: ["missing", "cancelled", "expired"])
