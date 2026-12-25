@@ -6,7 +6,10 @@ final class SwitcherPanel: NSPanel, SwitcherPresenting {
     private var windows: [WindowItem] = []
     private var selectedIndex = 0
     private var iconViews: [NSImageView] = []
-    private var wrapperViews: [NSView] = [] // Track wrappers for highlighting
+    private var wrapperViews: [HoverWrapperView] = []
+    private let badgeReader: any BadgeReading
+    private var badgeRefresh: Task<Void, Never>?
+    private var badges: [CGWindowID: NotificationBadge] = [:]
     private let mainStackView = NSStackView()
     private let gridStackView = NSStackView() // Vertical stack for rows
     private let appNameLabel = NSTextField(labelWithString: "")
@@ -24,7 +27,8 @@ final class SwitcherPanel: NSPanel, SwitcherPresenting {
     private let highlightColor: NSColor = .controlAccentColor
     private let panelPadding: CGFloat = 48
 
-    init() {
+    init(badgeReader: any BadgeReading = DockBadgeReader()) {
+        self.badgeReader = badgeReader
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: 400, height: 80),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -53,6 +57,8 @@ final class SwitcherPanel: NSPanel, SwitcherPresenting {
         appNameLabel.textColor = .labelColor
         windowTitleLabel.textColor = .secondaryLabelColor
 
+        badgeRefresh?.cancel()
+        badges = [:]
         self.windows = windows
         self.selectedIndex = selectedIndex
 
@@ -87,12 +93,33 @@ final class SwitcherPanel: NSPanel, SwitcherPresenting {
         }
 
         orderFrontRegardless()
+        // Badge queries must never delay the initial highlight or a quick switch.
+        badgeRefresh = Task { [weak self, badgeReader] in
+            while !Task.isCancelled, let items = self?.windows, !items.isEmpty {
+                let latest = await badgeReader.badges(for: items)
+                guard !Task.isCancelled else { return }
+                self?.updateBadges(latest)
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    private func updateBadges(_ latest: [CGWindowID: NotificationBadge]) {
+        guard badges != latest else { return }
+        badges = latest
+        for wrapper in wrapperViews {
+            wrapper.setBadge(latest[wrapper.windowItem.id])
+        }
     }
 
     /// Hide the panel.
     func hide() {
+        badgeRefresh?.cancel()
+        badgeRefresh = nil
         orderOut(nil)
+        badges = [:]
         windows = []
+        wrapperViews = []
         iconViews = []
         selectedIndex = 0
     }
@@ -249,9 +276,6 @@ final class SwitcherPanel: NSPanel, SwitcherPresenting {
             }
             wrapper.wantsLayer = true
             wrapper.layer?.cornerRadius = 12
-            // We set masksToBounds false so the close button can slightly overlap the border if we wanted,
-            // but we need the background color to respect the corner radius. 
-            // We can just rely on cornerRadius applying to the background.
             wrapper.layer?.masksToBounds = false
             wrapper.translatesAutoresizingMaskIntoConstraints = false
 
@@ -279,6 +303,8 @@ final class SwitcherPanel: NSPanel, SwitcherPresenting {
                 closeBtn.widthAnchor.constraint(equalToConstant: 20),
                 closeBtn.heightAnchor.constraint(equalToConstant: 20)
             ])
+
+            wrapper.setBadge(badges[window.id])
 
             // Minimized indicator: dim the icon
             if window.isMinimized {
@@ -345,6 +371,25 @@ private class HoverWrapperView: NSView {
     var onClose: ((WindowItem) -> Void)?
     var onClick: ((WindowItem) -> Void)?
     var onHover: ((WindowItem) -> Void)?
+
+    private var badgeView: NotificationBadgeView?
+
+    func setBadge(_ badge: NotificationBadge?) {
+        guard badgeView?.badge != badge else { return }
+        badgeView?.removeFromSuperview()
+        badgeView = nil
+        guard let badge else { return }
+
+        let view = NotificationBadgeView(badge)
+        badgeView = view
+        addSubview(view)
+        // Center a smaller activity dot in the same space as a count.
+        let inset = IconBadgeStyle.inset + (IconBadgeStyle.diameter - view.intrinsicContentSize.height) / 2
+        NSLayoutConstraint.activate([
+            view.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
+            view.rightAnchor.constraint(equalTo: rightAnchor, constant: -inset)
+        ])
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

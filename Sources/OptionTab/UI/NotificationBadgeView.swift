@@ -26,6 +26,53 @@ enum IconBadgeStyle {
     }
 }
 
+/// A passive overlay. The icon underneath still handles clicks and hover.
+@MainActor
+final class NotificationBadgeView: NSView {
+    let badge: NotificationBadge
+    private let label: NSAttributedString?
+
+    init(_ badge: NotificationBadge) {
+        self.badge = badge
+        label = badge.displayText.map {
+            NSAttributedString(string: $0, attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold),
+                .foregroundColor: NSColor.white
+            ])
+        }
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        IconBadgeStyle.applyShadow(to: self)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        switch badge {
+        case .count(let count):
+            setAccessibilityLabel(count == "1" ? "1 notification" : "\(count) notifications")
+        case .dot:
+            setAccessibilityLabel("Unread activity")
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var intrinsicContentSize: NSSize {
+        guard let label else { return NSSize(width: 8, height: 8) }
+        let diameter = IconBadgeStyle.diameter
+        return NSSize(width: max(diameter, ceil(label.size().width) + 6), height: diameter)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        IconBadgeStyle.drawBackground(in: bounds)
+
+        if let label {
+            let size = label.size()
+            label.draw(at: NSPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2))
+        }
+    }
+}
+
 /// Keep the clickable area slightly larger than the visible circle.
 @MainActor
 final class WindowCloseButton: NSButton {
