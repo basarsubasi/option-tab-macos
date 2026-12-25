@@ -23,7 +23,8 @@ enum NotificationBadge: Equatable, Sendable {
 
     var displayText: String? {
         guard case .count(let count) = self else { return nil }
-        return count.count > 4 ? "999+" : count
+        let digits = count.prefix(while: \.isNumber)
+        return digits.count > 2 ? "99+" : count
     }
 }
 

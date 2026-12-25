@@ -26,7 +26,16 @@ struct NotificationBadgeTests {
         #expect(NotificationBadge(statusLabel: "12 unread messages") == .count("12"))
         #expect(NotificationBadge(statusLabel: "1,234") == .count("1234"))
         #expect(NotificationBadge(statusLabel: "٤٢") == .count("42"))
-        #expect(NotificationBadge(statusLabel: "12,345")?.displayText == "999+")
+    }
+
+    @Test("Counts above 99 display as 99+ while retaining the original count")
+    func cappedCount() {
+        #expect(NotificationBadge(statusLabel: "99")?.displayText == "99")
+        #expect(NotificationBadge(statusLabel: "10+")?.displayText == "10+")
+        for label in ["99+", "100", "100+", "٩٩٩", "9999", "10000", "12,345"] {
+            #expect(NotificationBadge(statusLabel: label)?.displayText == "99+")
+        }
+        #expect(NotificationBadge(statusLabel: "12,345") == .count("12345"))
     }
 
     @Test("Nonnumeric activity has a dot without an invented count")
@@ -75,7 +84,7 @@ struct NotificationBadgeTests {
         #expect(badge.intrinsicContentSize == NSSize(width: 16, height: 16))
         badge.setFrameSize(badge.intrinsicContentSize)
         #expect(badge.hitTest(NSPoint(x: 8, y: 8)) == nil)
-        #expect(NotificationBadgeView(.count("999+")).intrinsicContentSize.width <= 36)
+        #expect(NotificationBadgeView(.count("100")).intrinsicContentSize.width <= 36)
         #expect(NotificationBadgeView(.dot).intrinsicContentSize == NSSize(width: 8, height: 8))
     }
 }
