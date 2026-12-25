@@ -1,7 +1,7 @@
 import ApplicationServices
 import Foundation
 
-/// Bound AX work both per element and across an entire scan or activation.
+/// Bound AX work both per element and across an entire operation.
 struct AXScanBudget {
     private let deadline: TimeInterval
 
@@ -20,6 +20,11 @@ struct AXScanBudget {
     /// for app activation on a late tap and bound AX work on explicit choices.
     static func activation(deadline: TimeInterval, start: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Self {
         Self(deadline: min(start + 0.6, deadline - 0.025), perCall: 0.2)
+    }
+
+    /// Start at the click so a delayed worker cannot issue a stale close.
+    static func close(start: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Self {
+        Self(deadline: start + 0.6, perCall: 0.2)
     }
 
     func timeout(at time: TimeInterval) -> Float? {

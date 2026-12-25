@@ -53,6 +53,31 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
     func cyclePrevious() { index = (index + visible.count - 1) % visible.count }
     func hide() { visible = [] }
 
+    @Test("A blocked close leaves the main thread free to complete Option+Tab")
+    func switchDuringClose() async {
+        let switcher = makeSwitcher()
+        let list = [window(1), window(2, pid: 200), window(3)]
+        let switched = DispatchSemaphore(value: 0)
+        let closer = WindowCloser { _, _ in
+            #expect(!Thread.isMainThread)
+            // The close cannot finish until the main queue processes a shortcut.
+            DispatchQueue.main.async {
+                switcher.begin(mode: .allApps, frontmostPID: 100)
+                switcher.confirm()
+                self.scans[0](list, 1)
+                switched.signal()
+            }
+            return switched.wait(timeout: .now() + 2) == .success
+        }
+
+        let accepted: Bool = await withCheckedContinuation { result in
+            closer.close(list[2]) { result.resume(returning: $0) }
+        }
+        #expect(accepted)
+        #expect(activated == [2])
+        #expect(showCount == 0)
+    }
+
     @Test("Releasing before the scan finishes switches once to the previous MRU window without showing the panel")
     func quickRelease() {
         let switcher = makeSwitcher()

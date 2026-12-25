@@ -53,6 +53,45 @@ final class WindowActivation {
     }
 }
 
+/// Keep blocking AX calls off the main thread and the Swift task pool.
+/// Only the main actor handles clicks and delivers results to the panel.
+@MainActor
+final class WindowCloser {
+    private let queue = DispatchQueue(label: "com.optiontab.window-close", qos: .userInitiated,
+                                      attributes: .concurrent)
+    private let perform: @Sendable (WindowItem, AXScanBudget) -> Bool
+    private var pending = Set<WindowIdentity>()
+    private var presentation: UInt64 = 0
+
+    init(perform: @escaping @Sendable (WindowItem, AXScanBudget) -> Bool = WindowActivator.pressClose) {
+        self.perform = perform
+    }
+
+    /// A close already sent to macOS can finish after the panel is dismissed.
+    func invalidatePresentation() {
+        presentation &+= 1
+    }
+
+    func close(_ window: WindowItem, completion: @escaping @MainActor (Bool) -> Void) {
+        let target = window.identity
+        guard window.hasNativeWindowID, target.id != kCGNullWindowID, target.pid > 0,
+              pending.insert(target).inserted else {
+            completion(false)
+            return
+        }
+
+        let budget = AXScanBudget.close()
+        let session = presentation
+        queue.async { [perform] in
+            let accepted = perform(window, budget)
+            DispatchQueue.main.async {
+                self.pending.remove(target)
+                completion(accepted && self.presentation == session)
+            }
+        }
+    }
+}
+
 enum WindowActivator {
     @MainActor
     static func activate(_ window: WindowItem, _ request: WindowActivation) {
@@ -96,18 +135,24 @@ enum WindowActivator {
     }
 
     /// Returns true only when Accessibility accepted the close request.
-    @MainActor
-    static func close(_ window: WindowItem) -> Bool {
+    fileprivate static func pressClose(_ window: WindowItem, budget: AXScanBudget) -> Bool {
         let app = AXUIElementCreateApplication(window.pid)
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+        guard budget.prepare(app),
+              AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
               let windows = value as? [AXUIElement] else { return false }
 
-        return close(window, among: windows, id: FocusTracker.windowID(of:)) { target in
+        return close(window, among: windows, id: { candidate in
+            guard budget.prepare(candidate) else { return nil }
+            return FocusTracker.windowID(of: candidate)
+        }) { target in
             var button: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(target, kAXCloseButtonAttribute as CFString, &button) == .success,
+            guard budget.prepare(target),
+                  AXUIElementCopyAttributeValue(target, kAXCloseButtonAttribute as CFString, &button) == .success,
                   let button, CFGetTypeID(button) == AXUIElementGetTypeID() else { return false }
-            return AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success
+            let closeButton = button as! AXUIElement
+            guard budget.prepare(closeButton) else { return false }
+            return AXUIElementPerformAction(closeButton, kAXPressAction as CFString) == .success
         }
     }
 

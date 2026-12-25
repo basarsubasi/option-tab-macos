@@ -15,7 +15,7 @@ final class SwitcherPanel: NSPanel, SwitcherPresenting {
     private let appNameLabel = NSTextField(labelWithString: "")
     private let windowTitleLabel = NSTextField(labelWithString: "")
     
-    var onCloseWindow: ((WindowItem) -> Void)?
+    private let closer = WindowCloser()
     var onSelectWindow: ((WindowItem) -> Void)?
     
     private let maxColumns = 8
@@ -57,6 +57,7 @@ final class SwitcherPanel: NSPanel, SwitcherPresenting {
         appNameLabel.textColor = .labelColor
         windowTitleLabel.textColor = .secondaryLabelColor
 
+        closer.invalidatePresentation()
         badgeRefresh?.cancel()
         badges = [:]
         self.windows = windows
@@ -115,6 +116,7 @@ final class SwitcherPanel: NSPanel, SwitcherPresenting {
 
     /// Hide the panel.
     func hide() {
+        closer.invalidatePresentation()
         badgeRefresh?.cancel()
         badgeRefresh = nil
         orderOut(nil)
@@ -126,10 +128,13 @@ final class SwitcherPanel: NSPanel, SwitcherPresenting {
     }
 
     /// Remove a window from the switcher dynamically.
-    func removeWindow(withId id: CGWindowID) {
-        if let index = windows.firstIndex(where: { $0.id == id }) {
+    private func removeWindow(matching target: WindowIdentity) {
+        if let index = windows.firstIndex(where: { $0.identity == target }) {
             windows.remove(at: index)
-            if selectedIndex >= windows.count {
+            // Keyboard selection may have moved while the app handled the click.
+            if index < selectedIndex {
+                selectedIndex -= 1
+            } else if selectedIndex >= windows.count {
                 selectedIndex = max(0, windows.count - 1)
             }
             if windows.isEmpty {
@@ -272,7 +277,10 @@ final class SwitcherPanel: NSPanel, SwitcherPresenting {
             let wrapper = HoverWrapperView()
             wrapper.windowItem = window
             wrapper.onClose = { [weak self] item in
-                self?.onCloseWindow?(item)
+                self?.closer.close(item) { [weak self] accepted in
+                    // A save dialog can still cancel the close. The next scan checks liveness.
+                    if accepted { self?.removeWindow(matching: item.identity) }
+                }
             }
             wrapper.onClick = { [weak self] item in
                 self?.onSelectWindow?(item)

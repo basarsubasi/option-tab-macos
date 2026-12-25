@@ -27,15 +27,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.applicationIconImage = NSImage(contentsOfFile: iconPath)
         }
 
-        switcherPanel.onCloseWindow = { [weak self] window in
-            Task { @MainActor in
-                guard let self = self else { return }
-                guard WindowActivator.close(window) else { return }
-                // A save dialog can still cancel the close. The next scan checks liveness.
-                self.switcherPanel.removeWindow(withId: window.id)
-            }
-        }
-        
         switcherPanel.onSelectWindow = { [weak self] window in
             self?.hotkeyManager?.forceDeactivate()
             self?.switcher.select(window)

@@ -1,7 +1,7 @@
 import AppKit
 import CoreGraphics
 
-struct WindowIdentity: Equatable, Sendable {
+struct WindowIdentity: Hashable, Sendable {
     let pid: pid_t
     let id: CGWindowID
 }

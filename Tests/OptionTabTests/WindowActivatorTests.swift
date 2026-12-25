@@ -69,6 +69,55 @@ final class WindowActivatorTests {
         }.value
     }
 
+    @Test("Closing has a per-call timeout and a deadline measured from the click")
+    func closeTimeout() {
+        let budget = AXScanBudget.close(start: 1)
+        #expect(budget.timeout(at: 1) == 0.2)
+        #expect(budget.timeout(at: 1.55) == 0.05)
+        #expect(budget.timeout(at: 1.6) == nil)
+    }
+
+    @MainActor
+    @Test("A duplicate close cannot press twice or remove an item from a later panel")
+    func pendingClose() async {
+        let item = WindowItem(id: 42, pid: 100, appName: "Test", title: "", bounds: .zero,
+                              isMinimized: false, appIcon: nil, lastFocusTime: 0)
+        let closer = WindowCloser { _, _ in true }
+        let stale: Bool = await withCheckedContinuation { result in
+            closer.close(item) { result.resume(returning: $0) }
+            var duplicate: Bool?
+            closer.close(item) { duplicate = $0 }
+            #expect(duplicate == false)
+            closer.invalidatePresentation()
+        }
+        #expect(!stale)
+
+        let fresh: Bool = await withCheckedContinuation { result in
+            closer.close(item) { result.resume(returning: $0) }
+        }
+        #expect(fresh)
+    }
+
+    @MainActor
+    @Test("A failed close keeps the window in the panel and permits a retry")
+    func rejectedClose() async {
+        let item = WindowItem(id: 42, pid: 100, appName: "Test", title: "", bounds: .zero,
+                              isMinimized: false, appIcon: nil, lastFocusTime: 0)
+        let closer = WindowCloser { _, _ in false }
+        for _ in 0..<2 {
+            var completed = false
+            let accepted: Bool = await withCheckedContinuation { result in
+                closer.close(item) {
+                    completed = true
+                    result.resume(returning: $0)
+                }
+                #expect(!completed)
+            }
+            #expect(!accepted)
+            #expect(completed)
+        }
+    }
+
     @Test("Closing requires an exact native ID and never falls back to the first window")
     func closeRequiresExactMatch() {
         var window = WindowItem(id: 42, pid: 100, appName: "Test", title: "", bounds: .zero,
