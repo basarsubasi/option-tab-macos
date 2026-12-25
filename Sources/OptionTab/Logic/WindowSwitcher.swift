@@ -89,7 +89,6 @@ final class WindowSwitcher {
             $0.revision == start.revision && now() < $0.deadline ? $0.target : nil
         }
         lastActivation = nil
-        let scanStartedAt = ProcessInfo.processInfo.systemUptime
         enumerator.enumerate(frontmostPID: frontmostPID) { [weak self] scan in
             // Escape or a new shortcut invalidates the old scan, including its MRU update.
             guard let self, self.pending === request else { return }
@@ -113,7 +112,7 @@ final class WindowSwitcher {
             // Reconcile all apps before filtering to preserve the other apps' history.
             var windows = self.tracker.reconcile(scan.windows, focusedWindowID: scan.focusedID,
                                                  allWindowOwners: scan.allWindowOwners,
-                                                 scanStartedAt: scanStartedAt)
+                                                 since: start)
             if mode == .currentApp {
                 guard let frontmostPID, frontmostPID > 0 else { return }
                 windows = windows.filter { $0.pid == frontmostPID }

@@ -8,6 +8,7 @@ final class MRUTracker: Sendable {
     private struct Focus: Sendable {
         let pid: pid_t?
         let time: TimeInterval
+        let revision: UInt64
     }
 
     private struct State: Sendable {
@@ -23,7 +24,7 @@ final class MRUTracker: Sendable {
             }
             // Keep a strict order even for two events in the same clock tick.
             latestTime = max(ProcessInfo.processInfo.systemUptime, latestTime.nextUp)
-            focus[id] = Focus(pid: pid, time: latestTime)
+            focus[id] = Focus(pid: pid, time: latestTime, revision: focusRevision)
         }
 
         func orderedWindows() -> [WindowItem] {
@@ -106,13 +107,16 @@ final class MRUTracker: Sendable {
         _ liveWindows: [WindowItem],
         focusedWindowID: CGWindowID?,
         allWindowOwners: [CGWindowID: pid_t]? = nil,
-        scanStartedAt: TimeInterval = ProcessInfo.processInfo.systemUptime
+        since start: FocusSnapshot? = nil
     ) -> [WindowItem] {
         state.withLock { state in
+            // Consecutive events may share an uptime reading. Only an actual
+            // change of focus advances the revision captured by the scan.
+            let revision = start?.revision ?? state.focusRevision
             let owners = Dictionary(liveWindows.map { ($0.id, $0.pid) }, uniquingKeysWith: { first, _ in first })
             state.focus = state.focus.filter { id, event in
                 // A window can gain focus after the scan has already passed it.
-                if event.time > scanStartedAt { return true }
+                if event.revision > revision { return true }
                 // Missing from this Space or a failed AX query does not mean closed.
                 guard let pid = owners[id] ?? allWindowOwners?[id] else {
                     return allWindowOwners == nil
@@ -120,7 +124,7 @@ final class MRUTracker: Sendable {
                 return event.pid == nil || event.pid == pid
             }
             state.windows = liveWindows
-            if state.latestTime <= scanStartedAt, let id = focusedWindowID, let pid = owners[id] {
+            if state.focusRevision == revision, let id = focusedWindowID, let pid = owners[id] {
                 state.recordFocus(id, pid: pid)
             }
             return state.orderedWindows()

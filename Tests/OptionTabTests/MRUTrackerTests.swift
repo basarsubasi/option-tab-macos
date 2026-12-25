@@ -204,19 +204,31 @@ final class MRUTrackerTests {
         #expect(tracker.reconcile(live, focusedWindowID: 1).map(\.id) == [1, 2, 3])
     }
 
+    @Test("A duplicate focus notification cannot block a stable scan from correcting stale history")
+    func duplicateDuringStaleScan() {
+        let tracker = MRUTracker()
+        let live = [1, 2, 3].map { makeWindow(id: $0) }
+        tracker.updateFocus(windowID: 1, pid: 1000)
+        let start = tracker.focusSnapshot
+        tracker.updateFocus(windowID: 1, pid: 1000)
+        let sorted = tracker.reconcile(live, focusedWindowID: 2, since: start)
+        #expect(sorted.map(\.id) == [2, 1, 3])
+        #expect(tracker.focusSnapshot.window == live[1].identity)
+    }
+
     @Test("Focus changes during a scan take precedence over its older snapshot")
     func testFocusDuringEnumeration() {
         let tracker = MRUTracker()
         let live = [1, 2, 3].map { makeWindow(id: $0) }
-        let start = ProcessInfo.processInfo.systemUptime
+        let start = tracker.focusSnapshot
         tracker.updateFocus(windowID: 3, pid: 1000)
-        let sorted = tracker.reconcile(live, focusedWindowID: 1, scanStartedAt: start)
+        let sorted = tracker.reconcile(live, focusedWindowID: 1, since: start)
         #expect(sorted.map(\.id) == [3, 1, 2])
 
-        let secondStart = ProcessInfo.processInfo.systemUptime
+        let secondStart = tracker.focusSnapshot
         tracker.updateFocus(windowID: 4, pid: 1000)
         _ = tracker.reconcile(live, focusedWindowID: 3, allWindowOwners: [1: 1000, 2: 1000, 3: 1000],
-                              scanStartedAt: secondStart)
+                              since: secondStart)
         let next = tracker.reconcile(live + [makeWindow(id: 4)], focusedWindowID: nil)
         #expect(next.map(\.id) == [4, 3, 1, 2])
     }
