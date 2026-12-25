@@ -231,19 +231,23 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
         #expect(activated == [2])
     }
 
-    @Test("Two later snapshots cannot reverse a silent window change before the scan began")
-    func queuedSilentChange() {
+    @Test("A stable scan refreshes stale focus history and switches on the first shortcut",
+          arguments: [true, false])
+    func focusChangedBeforeShortcut(quick: Bool) {
         let switcher = makeSwitcher()
         tracker.updateFocus(windowID: 1, pid: 100)
+        // The app silently focused 2 before the shortcut. Both AX reads agree on 2.
         switcher.begin(mode: .currentApp, frontmostPID: 100)
-        switcher.confirm()
+        if quick { switcher.confirm() }
         time += 0.14
-        scans[0]([window(2), window(1)], 2)
-        #expect(activated.isEmpty)
-        switcher.begin(mode: .currentApp, frontmostPID: 100)
-        switcher.confirm()
-        scans[1]([window(2), window(1)], 2)
+        scans[0]([window(2), window(3), window(1)], 2)
+        #expect(tracker.sortedWindows().map(\.id) == [2, 1, 3])
+        if !quick {
+            #expect(selectedWindow?.id == 1)
+            switcher.confirm()
+        }
         #expect(activated == [1])
+        #expect(showCount == (quick ? 0 : 1))
     }
 
     @Test("Holding Option+Q keeps the original app and honors the selection across focus changes",
