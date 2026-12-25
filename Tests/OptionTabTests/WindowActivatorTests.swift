@@ -3,6 +3,54 @@ import Testing
 
 final class WindowActivatorTests {
 
+    @MainActor
+    @Test("An unavailable AX window still allows activation unless the request was cancelled or expired",
+          arguments: ["missing", "cancelled", "expired"])
+    func appFallback(scenario: String) async {
+        let request = WindowActivation(deadline: .infinity) { _ in scenario != "expired" }
+        var appActivations = 0
+        await request.run {
+            // Lookup ended before any window action could be attempted.
+            if scenario == "cancelled" { await request.cancel() }
+        } activateApp: {
+            appActivations += 1
+        }.value
+        #expect(appActivations == (scenario == "missing" ? 1 : 0))
+    }
+
+    @MainActor
+    @Test("A failed restore, raise or focus action still reaches the app fallback while valid",
+          arguments: [1, 2, 3])
+    func fallbackAfterWindowAction(attempts: Int) async {
+        var checks = 0
+        let request = WindowActivation(deadline: .infinity) { _ in
+            checks += 1
+            return true
+        }
+        var appActivations = 0
+        await request.run {
+            for _ in 0..<attempts {
+                guard await request.authorize() else { return }
+            }
+            // Simulate the last AX call timing out.
+        } activateApp: {
+            appActivations += 1
+        }.value
+        #expect(checks == attempts + 1)
+        #expect(appActivations == 1)
+    }
+
+    @MainActor
+    @Test("A timeout during AX work cannot bypass the final validity check")
+    func fallbackAfterExpiry() async {
+        let request = WindowActivation(deadline: .infinity) { started in !started }
+        await request.run {
+            _ = await request.authorize()
+        } activateApp: {
+            Issue.record("Expired switch brought an app forward")
+        }.value
+    }
+
     @Test("Closing requires an exact native ID and never falls back to the first window")
     func closeRequiresExactMatch() {
         var window = WindowItem(id: 42, pid: 100, appName: "Test", title: "", bounds: .zero,

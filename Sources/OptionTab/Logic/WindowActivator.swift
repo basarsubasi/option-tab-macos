@@ -20,6 +20,23 @@ final class WindowActivation {
         self.isCurrent = isCurrent
     }
 
+    /// Raising a specific window is best effort. The app can still be brought
+    /// forward when AX is unavailable, times out or has no matching window.
+    @discardableResult
+    func run(raiseWindow: @escaping @Sendable () async -> Void,
+             activateApp: @escaping @MainActor @Sendable () -> Void) -> Task<Void, Never> {
+        let task = Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return }
+            await raiseWindow()
+            await MainActor.run {
+                guard self.authorize() else { return }
+                activateApp()
+            }
+        }
+        worker = task
+        return task
+    }
+
     func cancel() {
         cancelled = true
         worker?.cancel()
@@ -39,34 +56,24 @@ final class WindowActivation {
 enum WindowActivator {
     @MainActor
     static func activate(_ window: WindowItem, _ request: WindowActivation) {
-        let budget = AXScanBudget(deadline: request.deadline)
-        request.worker = Task.detached(priority: .userInitiated) {
-            guard let app = NSRunningApplication(processIdentifier: window.pid),
-                  !app.isTerminated else { return }
-
-            if AccessibilityHelper.isAccessibilityGranted {
-                guard await raise(window, request: request, budget: budget) else { return }
-            }
-
-            await MainActor.run {
-                guard !app.isTerminated, request.authorize() else { return }
-                app.activate(options: [.activateIgnoringOtherApps])
-            }
+        guard let app = NSRunningApplication(processIdentifier: window.pid), !app.isTerminated else { return }
+        request.run {
+            guard AccessibilityHelper.isAccessibilityGranted else { return }
+            await raise(window, request: request, budget: AXScanBudget(deadline: request.deadline))
+        } activateApp: {
+            guard !app.isTerminated else { return }
+            app.activate(options: [.activateIgnoringOtherApps])
         }
     }
 
     /// Read the target once off the main actor. Each AX call gets at most
     /// the time still available to this shortcut, including any queue delay.
-    private static func raise(_ window: WindowItem, request: WindowActivation, budget: AXScanBudget) async -> Bool {
+    private static func raise(_ window: WindowItem, request: WindowActivation, budget: AXScanBudget) async {
         let element = AXUIElementCreateApplication(window.pid)
-        guard budget.prepare(element) else { return false }
+        guard budget.prepare(element) else { return }
         var value: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value)
-        // Apps without AX windows still support application activation.
-        if result == .attributeUnsupported || result == .notImplemented || result == .noValue {
-            return !window.isMinimized
-        }
-        guard result == .success, let windows = value as? [AXUIElement] else { return false }
+        guard result == .success, let windows = value as? [AXUIElement] else { return }
         let target = windows.first { candidate in
             guard budget.prepare(candidate) else { return false }
             if window.hasNativeWindowID {
@@ -74,19 +81,18 @@ enum WindowActivator {
             }
             return CGWindowID(truncatingIfNeeded: CFHash(candidate)) == window.id
         }
-        guard let target else { return windows.isEmpty && !window.isMinimized }
+        guard let target else { return }
 
         if window.isMinimized {
             guard await request.authorize(), budget.prepare(target),
                   AXUIElementSetAttributeValue(target, kAXMinimizedAttribute as CFString,
-                                               kCFBooleanFalse) == .success else { return false }
+                                               kCFBooleanFalse) == .success else { return }
         }
-        guard await request.authorize(), budget.prepare(target) else { return false }
+        guard await request.authorize(), budget.prepare(target) else { return }
         let raised = AXUIElementPerformAction(target, kAXRaiseAction as CFString)
         guard raised != .cannotComplete, raised != .invalidUIElement,
-              await request.authorize(), budget.prepare(target) else { return false }
-        let focused = AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        return focused != .cannotComplete && focused != .invalidUIElement
+              await request.authorize(), budget.prepare(target) else { return }
+        AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     }
 
     /// Returns true only when Accessibility accepted the close request.
