@@ -23,11 +23,9 @@ final class FocusTracker: @unchecked Sendable {
         center.addObserver(self, selector: #selector(appDidTerminate(_:)),
                            name: NSWorkspace.didTerminateApplicationNotification, object: nil)
 
-        if let front = workspace.frontmostApplication {
-            recordFocus(for: front)
-        }
+        let front = workspace.frontmostApplication
         for app in workspace.runningApplications {
-            trackApp(app)
+            trackApp(app, active: app == front)
         }
     }
 
@@ -40,9 +38,11 @@ final class FocusTracker: @unchecked Sendable {
         }
     }
 
-    private func trackApp(_ app: NSRunningApplication) {
-        let pid = app.processIdentifier
-        guard pid > 0, pid != WindowFilter.ownPID, app.activationPolicy == .regular else { return }
+    private func trackApp(_ app: NSRunningApplication, active: Bool = false) {
+        guard app.activationPolicy == .regular, let pid = app.resolvedPID(), pid != WindowFilter.ownPID else { return }
+        if active, let id = Self.focusedWindowID(for: pid) {
+            tracker.updateFocus(windowID: id, pid: pid)
+        }
         queue.async { [self] in
             guard observers[pid] == nil else { return }
             let application = AXUIElementCreateApplication(pid)
@@ -69,27 +69,19 @@ final class FocusTracker: @unchecked Sendable {
 
     @objc private func appDidActivate(_ notification: Notification) {
         guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-        recordFocus(for: app)
         // A newly launched app may not have been ready to accept an AX observer.
-        trackApp(app)
+        trackApp(app, active: true)
     }
 
     @objc private func appDidTerminate(_ notification: Notification) {
         guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-        let pid = app.processIdentifier
+        guard let pid = app.forgetPID() else { return }
         tracker.removeWindows(for: pid)
         queue.async { [self] in removeObserver(for: pid) }
     }
 
-    private func recordFocus(for app: NSRunningApplication) {
-        guard app.activationPolicy == .regular, app.processIdentifier != WindowFilter.ownPID else { return }
-        let pid = app.processIdentifier
-        if let id = Self.focusedWindowID(for: pid) {
-            tracker.updateFocus(windowID: id, pid: pid)
-        }
-    }
-
     static func focusedWindowID(for pid: pid_t) -> CGWindowID? {
+        guard pid > 0 else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.1)
         var value: CFTypeRef?
@@ -113,7 +105,7 @@ private func focusCallback(
 ) {
     var pid: pid_t = 0
     guard let refcon, AXUIElementGetPid(element, &pid) == .success,
-          NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+          NSWorkspace.shared.frontmostApplication?.resolvedPID() == pid else { return }
 
     // Apps can report the new window itself or the application element.
     guard let id = FocusTracker.windowID(of: element) ?? FocusTracker.focusedWindowID(for: pid) else { return }

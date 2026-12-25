@@ -57,6 +57,36 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
         #expect(visible.isEmpty)
     }
 
+    @Test("A recovered frontmost PID scopes Option+Q and puts the current window first for Option+Tab")
+    func recoveredFrontmostPID() {
+        let resolver = ApplicationPIDResolver<String>()
+        let pid = resolver.resolve("Discord", reportedPID: -1, candidates: [33318]) { _ in "Discord" }
+        let windows = [window(1, pid: 33318), window(2), window(3, pid: 300), window(4, pid: 33318)]
+        let focus = WindowEnumerator.focusedID(in: windows, frontmostPID: pid) { _ in nil }
+        let switcher = makeSwitcher()
+        tracker.updateFocus(windowID: 3, pid: 300)
+        tracker.updateFocus(windowID: 2, pid: 100)
+        switcher.begin(mode: .allApps, frontmostPID: pid)
+        switcher.confirm()
+        scans[0](windows, focus)
+        #expect(activated == [2])
+
+        switcher.begin(mode: .currentApp, frontmostPID: pid)
+        scans[1](windows, focus)
+        #expect(visible.map(\.id) == [1, 4])
+        #expect(selectedWindow?.id == 4)
+    }
+
+    @Test("Unresolved current-app shortcuts cannot select an unrelated application")
+    func missingFrontmostPID() {
+        let switcher = makeSwitcher()
+        switcher.begin(mode: .currentApp, frontmostPID: nil)
+        switcher.confirm()
+        scans[0]([window(1), window(2, pid: 200)], nil)
+        #expect(activated.isEmpty)
+        #expect(showCount == 0)
+    }
+
     @Test("Holding the shortcut shows the queued selection and release uses the latest highlight")
     func releaseAfterScan() {
         let switcher = makeSwitcher()

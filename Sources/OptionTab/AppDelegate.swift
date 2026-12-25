@@ -50,7 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Keep input events in delivery order alongside main-queue scan completions.
         hotkey.onActivate = { [weak self] mode in
             DispatchQueue.main.async {
-                let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                let pid = NSWorkspace.shared.frontmostApplication?.resolvedPID()
                 self?.switcher.begin(mode: mode, frontmostPID: pid)
             }
         }

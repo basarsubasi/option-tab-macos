@@ -58,7 +58,8 @@ final class WindowSwitcher {
             var windows = self.tracker.reconcile(scan.windows, focusedWindowID: scan.focusedID,
                                                  allWindowOwners: scan.allWindowOwners,
                                                  scanStartedAt: scanStartedAt)
-            if mode == .currentApp, let frontmostPID {
+            if mode == .currentApp {
+                guard let frontmostPID, frontmostPID > 0 else { return }
                 windows = windows.filter { $0.pid == frontmostPID }
             }
             guard !windows.isEmpty else { return }

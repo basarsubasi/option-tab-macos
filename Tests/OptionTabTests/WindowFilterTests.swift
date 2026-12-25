@@ -42,7 +42,7 @@ final class WindowFilterTests {
         )
     }
 
-    private struct App: Equatable {
+    private struct App: Hashable {
         let id: String
         let pid: pid_t
     }
@@ -56,45 +56,67 @@ final class WindowFilterTests {
             makeWindowDict(windowID: 2, pid: 1000),
             makeWindowDict(windowID: 3, pid: 2000, ownerName: "Discord")
         ]
-        var lookups: [pid_t] = []
-        let valid = WindowEnumerator.regularOwnerPIDs(
-            in: windows, regularApps: [discord, other], processID: \.pid
-        ) { pid in
-            lookups.append(pid)
-            return pid == 2000 ? discord : nil
+        let resolver = ApplicationPIDResolver<App>()
+        let apps = WindowEnumerator.resolvedApplications([discord, other]) { app in
+            resolver.resolve(app, reportedPID: app.pid, candidates: [1000, 2000]) {
+                $0 == 2000 ? discord : other
+            }
         }
-        let result = WindowFilter.filterOnScreenWindows(from: windows, ownPID: 9999, validPIDs: valid)
-        #expect(lookups == [2000])
+        #expect(apps.map(\.pid) == [2000, 1000])
+        let result = WindowFilter.filterOnScreenWindows(from: windows, ownPID: 9999, validPIDs: Set(apps.map(\.pid)))
         #expect(result.map(\.id) == [1, 2, 3])
         #expect(result.map(\.pid) == [2000, 1000, 2000])
+        #expect(WindowEnumerator.focusedID(in: result, frontmostPID: apps.first?.pid) { _ in 3 } == 3)
+        #expect(WindowEnumerator.focusedID(in: result, frontmostPID: apps.first?.pid) { _ in nil } == 1)
     }
 
     @Test("Unrelated helpers and missing owners stay excluded even with the same window owner name")
     func testUnverifiedOwnerIsRejected() {
-        let windows = [
-            makeWindowDict(windowID: 1, pid: 2000, ownerName: "Discord"),
-            makeWindowDict(windowID: 2, pid: 3000, ownerName: "Discord"),
-            makeWindowDict(windowID: 3, pid: -1, ownerName: "Discord")
-        ]
-        let valid = WindowEnumerator.regularOwnerPIDs(
-            in: windows, regularApps: [App(id: "com.hnc.Discord", pid: -1)], processID: \.pid
-        ) { pid in
+        let resolver = ApplicationPIDResolver<App>()
+        let app = App(id: "com.hnc.Discord", pid: -1)
+        let pid = resolver.resolve(app, reportedPID: app.pid, candidates: [-1, 0, 2000, 3000]) { pid in
             #expect(pid > 0)
             return pid == 2000 ? App(id: "com.hnc.Discord.helper", pid: -1) : nil
         }
-        #expect(valid.isEmpty)
+        #expect(pid == nil)
     }
 
     @Test("Known regular app PIDs need no extra owner lookups")
     func testKnownWorkspacePIDs() {
-        let valid = WindowEnumerator.regularOwnerPIDs(
-            in: [makeWindowDict(windowID: 1, pid: 2000)],
-            regularApps: [App(id: "regular", pid: 1000)], processID: \.pid
-        ) { _ in
+        let resolver = ApplicationPIDResolver<App>()
+        let app = App(id: "regular", pid: 1000)
+        let result = resolver.resolve(app, reportedPID: app.pid, candidates: [2000]) { _ in
             Issue.record("Unexpected owner lookup")
             return nil
         }
-        #expect(valid == [1000])
+        #expect(result == 1000)
+    }
+
+    @Test("A verified owner survives minimizing all windows and is forgotten on termination")
+    func testMinimizedOwner() {
+        let resolver = ApplicationPIDResolver<App>()
+        let app = App(id: "com.hnc.Discord", pid: -1)
+        let pid = resolver.resolve(app, reportedPID: -1, candidates: [2000]) { _ in app }
+        #expect(pid == 2000)
+        let minimized = WindowEnumerator.resolvedApplications([app]) { item in
+            resolver.resolve(item, reportedPID: -1, candidates: []) { _ in app }
+        }
+        #expect(minimized.map(\.pid) == [2000])
+        #expect(resolver.forget(app) == 2000)
+        #expect(resolver.resolve(app, reportedPID: -1, candidates: []) { _ in app } == nil)
+    }
+
+    @Test("A cached PID reused by another application must be re-resolved")
+    func testReusedPID() {
+        let resolver = ApplicationPIDResolver<App>()
+        let app = App(id: "com.hnc.Discord", pid: -1)
+        let other = App(id: "another", pid: 2000)
+        _ = resolver.resolve(app, reportedPID: -1, candidates: [2000]) { _ in app }
+        let updated = resolver.resolve(app, reportedPID: -1, candidates: [2000, 3000]) {
+            $0 == 3000 ? app : other
+        }
+        #expect(updated == 3000)
+        #expect(resolver.forget(app) == 3000)
     }
 
     // MARK: - filterOnScreenWindows tests

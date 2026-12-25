@@ -11,18 +11,17 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
     func enumerate(frontmostPID: pid_t?, completion: @escaping @MainActor (WindowScan) -> Void) {
         queue.async {
             let owners = Self.allWindowOwners()
-            let onScreen = self.enumerateOnScreen()
-            // Some apps don't post AX focus changes. Check the actual window
-            // when switching and fall back to the app's frontmost visible window.
-            let focusedID = frontmostPID.flatMap { pid -> CGWindowID? in
-                if let id = FocusTracker.focusedWindowID(for: pid),
-                   onScreen.contains(where: { $0.pid == pid && $0.id == id }) {
-                    return id
-                }
-                return onScreen.first { $0.pid == pid }?.id
-            }
+            let options: CGWindowListOption = [.excludeDesktopElements, .optionOnScreenOnly]
+            let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
+            var candidates = Set((owners ?? [:]).values)
+            candidates.formUnion(list.compactMap { $0[kCGWindowOwnerPID as String] as? pid_t })
+            let regular = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+            let apps = Self.resolvedApplications(regular) { $0.resolvedPID(owners: candidates) }
+            let onScreen = WindowFilter.filterOnScreenWindows(from: list, validPIDs: Set(apps.map(\.pid)))
+            let focusedID = Self.focusedID(in: onScreen, frontmostPID: frontmostPID,
+                                           focusedWindow: FocusTracker.focusedWindowID(for:))
             let minimized = AccessibilityHelper.isAccessibilityGranted
-                ? self.enumerateMinimized()
+                ? self.enumerateMinimized(apps)
                 : []
             let merged = WindowFilter.mergeMinimizedWindows(
                 onScreen: onScreen,
@@ -35,7 +34,7 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
         }
     }
 
-    /// Off-screen owners establish liveness only. Keep the separate on-screen
+    /// Off-screen owners also identify minimized apps. Keep the separate on-screen
     /// query for front-to-back order, which optionAll does not preserve.
     static func allWindowOwners() -> [CGWindowID: pid_t]? {
         guard let list = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]],
@@ -49,61 +48,29 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
         return owners
     }
 
-    /// Enumerate on-screen windows using CGWindowListCopyWindowInfo.
-    private func enumerateOnScreen() -> [WindowItem] {
-        let options: CGWindowListOption = [.excludeDesktopElements, .optionOnScreenOnly]
-        guard let windowList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
-            return []
+    /// Share the same verified owners across the on-screen and minimized scans.
+    static func resolvedApplications<App>(
+        _ regular: [App], resolve: (App) -> pid_t?
+    ) -> [(app: App, pid: pid_t)] {
+        regular.compactMap { app in
+            guard let pid = resolve(app), pid > 0, pid != WindowFilter.ownPID else { return nil }
+            return (app, pid)
         }
-
-        let regularApps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
-        let validPIDs = Self.regularOwnerPIDs(
-            in: windowList, regularApps: regularApps, processID: \.processIdentifier,
-            lookup: NSRunningApplication.init(processIdentifier:)
-        )
-
-        return WindowFilter.filterOnScreenWindows(from: windowList, validPIDs: validPIDs)
     }
 
-    /// AppKit can report -1 for a running app even when Core Graphics knows
-    /// its window's owner PID. Verify that owner against the regular app itself.
-    static func regularOwnerPIDs<App: Equatable>(
-        in windowList: [[String: Any]],
-        regularApps: [App],
-        processID: (App) -> pid_t,
-        lookup: (pid_t) -> App?
-    ) -> Set<pid_t> {
-        var validPIDs = Set<pid_t>()
-        var unresolved: [App] = []
-        for app in regularApps {
-            let pid = processID(app)
-            if pid > 0 {
-                validPIDs.insert(pid)
-            } else {
-                unresolved.append(app)
-            }
+    static func focusedID(
+        in windows: [WindowItem], frontmostPID: pid_t?, focusedWindow: (pid_t) -> CGWindowID?
+    ) -> CGWindowID? {
+        guard let pid = frontmostPID, pid > 0 else { return nil }
+        if let id = focusedWindow(pid), windows.contains(where: { $0.pid == pid && $0.id == id }) {
+            return id
         }
-        guard !unresolved.isEmpty else { return validPIDs }
-
-        let owners = Set(windowList.compactMap { $0[kCGWindowOwnerPID as String] as? pid_t })
-        for pid in owners.subtracting(validPIDs) where pid > 0 {
-            if let app = lookup(pid), unresolved.contains(app) {
-                validPIDs.insert(pid)
-            }
-        }
-        return validPIDs
+        return windows.first { $0.pid == pid }?.id
     }
 
-    /// Enumerate minimized windows by querying each running app's AXUIElement.
-    private func enumerateMinimized() -> [WindowItem] {
+    private func enumerateMinimized(_ apps: [(app: NSRunningApplication, pid: pid_t)]) -> [WindowItem] {
         var minimizedWindows: [WindowItem] = []
-        let runningApps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
-
-        for app in runningApps {
-            guard app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { continue }
-            guard app.processIdentifier > 0 else { continue }
-
-            let pid = app.processIdentifier
+        for (app, pid) in apps {
             let appElement = AXUIElementCreateApplication(pid)
             var windowsValue: CFTypeRef?
             let result = AXUIElementCopyAttributeValue(
@@ -167,8 +134,6 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
                 // Preserve the same identity across minimize/restore when AX exposes it.
                 let windowID = FocusTracker.windowID(of: axWindow)
 
-                let appIcon = NSRunningApplication(processIdentifier: pid)?.icon
-
                 let windowItem = WindowItem(
                     id: windowID ?? CGWindowID(truncatingIfNeeded: CFHash(axWindow)),
                     pid: pid,
@@ -176,7 +141,7 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
                     title: title,
                     bounds: bounds,
                     isMinimized: true,
-                    appIcon: appIcon,
+                    appIcon: app.icon,
                     lastFocusTime: 0,
                     hasNativeWindowID: windowID != nil
                 )

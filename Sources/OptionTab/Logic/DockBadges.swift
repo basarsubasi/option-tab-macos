@@ -70,7 +70,7 @@ actor DockBadgeReader: BadgeReading {
     func badges(for windows: [WindowItem]) -> [CGWindowID: NotificationBadge] {
         guard !Task.isCancelled, AccessibilityHelper.isAccessibilityGranted,
               let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")
-                .first?.processIdentifier, pid > 0 else { return [:] }
+                .first?.resolvedPID() else { return [:] }
 
         let dock = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(dock, 0.15)
