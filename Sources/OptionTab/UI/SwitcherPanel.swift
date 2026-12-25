@@ -265,25 +265,19 @@ final class SwitcherPanel: NSPanel, SwitcherPresenting {
                 imageView.heightAnchor.constraint(equalToConstant: iconSize),
             ])
 
-            // Add close button
-            let closeBtn = NSButton()
-            closeBtn.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")
-            closeBtn.isBordered = false
-            closeBtn.imagePosition = .imageOnly
+            let closeBtn = WindowCloseButton(frame: .zero)
             closeBtn.target = wrapper
             closeBtn.action = #selector(HoverWrapperView.closeClicked)
-            closeBtn.translatesAutoresizingMaskIntoConstraints = false
-            closeBtn.alphaValue = 0.0
-            closeBtn.contentTintColor = .systemRed
-
+            closeBtn.alphaValue = 0
             wrapper.addSubview(closeBtn)
             wrapper.closeButton = closeBtn
 
+            let centerInset = IconBadgeStyle.inset + IconBadgeStyle.diameter / 2
             NSLayoutConstraint.activate([
-                closeBtn.topAnchor.constraint(equalTo: wrapper.topAnchor, constant: 4),
-                closeBtn.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -4),
-                closeBtn.widthAnchor.constraint(equalToConstant: 18),
-                closeBtn.heightAnchor.constraint(equalToConstant: 18)
+                closeBtn.centerYAnchor.constraint(equalTo: wrapper.topAnchor, constant: centerInset),
+                closeBtn.centerXAnchor.constraint(equalTo: wrapper.leftAnchor, constant: centerInset),
+                closeBtn.widthAnchor.constraint(equalToConstant: 20),
+                closeBtn.heightAnchor.constraint(equalToConstant: 20)
             ])
 
             // Minimized indicator: dim the icon
