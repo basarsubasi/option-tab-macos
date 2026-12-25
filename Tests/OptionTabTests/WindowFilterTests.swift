@@ -128,6 +128,42 @@ final class WindowFilterTests {
         #expect(budget.timeout(at: 11) == nil)
     }
 
+    @Test("Stalled apps cannot starve the current app or later responsive apps")
+    func minimizedScanSharesTime() {
+        let apps = (1...6).map { (app: $0, pid: pid_t($0)) }
+        var clock = 0.0
+        var queried: [Int] = []
+        let result = WindowEnumerator.enumerateMinimized(apps, frontmostPID: 6, now: { clock }) { app, pid, budget in
+            queried.append(app)
+            guard let timeout = budget.timeout(at: clock) else {
+                Issue.record("No time reserved for app \(app)")
+                return []
+            }
+            if app <= 4 {
+                clock += Double(timeout)
+                return []
+            }
+            clock += 0.001
+            return [makeWindowItem(id: CGWindowID(app), pid: pid, isMinimized: true)]
+        }
+        #expect(queried == [6, 1, 2, 3, 4, 5])
+        #expect(result.map(\.id) == [5, 6])
+        #expect(clock < 0.15)
+    }
+
+    @Test("A minimized scan stops at the overall deadline even when an AX call overruns")
+    func minimizedScanDeadline() {
+        var clock = 0.0
+        var queried: [Int] = []
+        let apps = [(app: 1, pid: pid_t(100)), (app: 2, pid: pid_t(200))]
+        _ = WindowEnumerator.enumerateMinimized(apps, frontmostPID: nil, now: { clock }) { app, _, _ in
+            queried.append(app)
+            clock += 0.16
+            return []
+        }
+        #expect(queried == [1])
+    }
+
     // MARK: - filterOnScreenWindows tests
 
     @Test("WindowFilter excludes windows with layer != 0")
