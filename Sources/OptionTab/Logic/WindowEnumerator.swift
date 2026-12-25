@@ -42,9 +42,41 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
         }
 
         let regularApps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
-        let validPIDs = Set(regularApps.map { $0.processIdentifier })
+        let validPIDs = Self.regularOwnerPIDs(
+            in: windowList, regularApps: regularApps, processID: \.processIdentifier,
+            lookup: NSRunningApplication.init(processIdentifier:)
+        )
 
         return WindowFilter.filterOnScreenWindows(from: windowList, validPIDs: validPIDs)
+    }
+
+    /// AppKit can report -1 for a running app even when Core Graphics knows
+    /// its window's owner PID. Verify that owner against the regular app itself.
+    static func regularOwnerPIDs<App: Equatable>(
+        in windowList: [[String: Any]],
+        regularApps: [App],
+        processID: (App) -> pid_t,
+        lookup: (pid_t) -> App?
+    ) -> Set<pid_t> {
+        var validPIDs = Set<pid_t>()
+        var unresolved: [App] = []
+        for app in regularApps {
+            let pid = processID(app)
+            if pid > 0 {
+                validPIDs.insert(pid)
+            } else {
+                unresolved.append(app)
+            }
+        }
+        guard !unresolved.isEmpty else { return validPIDs }
+
+        let owners = Set(windowList.compactMap { $0[kCGWindowOwnerPID as String] as? pid_t })
+        for pid in owners.subtracting(validPIDs) where pid > 0 {
+            if let app = lookup(pid), unresolved.contains(app) {
+                validPIDs.insert(pid)
+            }
+        }
+        return validPIDs
     }
 
     /// Enumerate minimized windows by querying each running app's AXUIElement.
@@ -54,7 +86,7 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
 
         for app in runningApps {
             guard app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { continue }
-            guard app.processIdentifier != 0 else { continue }
+            guard app.processIdentifier > 0 else { continue }
 
             let pid = app.processIdentifier
             let appElement = AXUIElementCreateApplication(pid)

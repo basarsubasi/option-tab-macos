@@ -42,6 +42,61 @@ final class WindowFilterTests {
         )
     }
 
+    private struct App: Equatable {
+        let id: String
+        let pid: pid_t
+    }
+
+    @Test("A regular app with no workspace PID keeps its real window owner and order")
+    func testMissingWorkspacePID() {
+        let discord = App(id: "com.hnc.Discord", pid: -1)
+        let other = App(id: "other", pid: 1000)
+        let windows = [
+            makeWindowDict(windowID: 1, pid: 2000, ownerName: "Discord"),
+            makeWindowDict(windowID: 2, pid: 1000),
+            makeWindowDict(windowID: 3, pid: 2000, ownerName: "Discord")
+        ]
+        var lookups: [pid_t] = []
+        let valid = WindowEnumerator.regularOwnerPIDs(
+            in: windows, regularApps: [discord, other], processID: \.pid
+        ) { pid in
+            lookups.append(pid)
+            return pid == 2000 ? discord : nil
+        }
+        let result = WindowFilter.filterOnScreenWindows(from: windows, ownPID: 9999, validPIDs: valid)
+        #expect(lookups == [2000])
+        #expect(result.map(\.id) == [1, 2, 3])
+        #expect(result.map(\.pid) == [2000, 1000, 2000])
+    }
+
+    @Test("Unrelated helpers and missing owners stay excluded even with the same window owner name")
+    func testUnverifiedOwnerIsRejected() {
+        let windows = [
+            makeWindowDict(windowID: 1, pid: 2000, ownerName: "Discord"),
+            makeWindowDict(windowID: 2, pid: 3000, ownerName: "Discord"),
+            makeWindowDict(windowID: 3, pid: -1, ownerName: "Discord")
+        ]
+        let valid = WindowEnumerator.regularOwnerPIDs(
+            in: windows, regularApps: [App(id: "com.hnc.Discord", pid: -1)], processID: \.pid
+        ) { pid in
+            #expect(pid > 0)
+            return pid == 2000 ? App(id: "com.hnc.Discord.helper", pid: -1) : nil
+        }
+        #expect(valid.isEmpty)
+    }
+
+    @Test("Known regular app PIDs need no extra owner lookups")
+    func testKnownWorkspacePIDs() {
+        let valid = WindowEnumerator.regularOwnerPIDs(
+            in: [makeWindowDict(windowID: 1, pid: 2000)],
+            regularApps: [App(id: "regular", pid: 1000)], processID: \.pid
+        ) { _ in
+            Issue.record("Unexpected owner lookup")
+            return nil
+        }
+        #expect(valid == [1000])
+    }
+
     // MARK: - filterOnScreenWindows tests
 
     @Test("WindowFilter excludes windows with layer != 0")
