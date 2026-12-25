@@ -268,6 +268,21 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
         #expect(activated.isEmpty)
     }
 
+    @Test("PID resolution counts toward the quick-release deadline")
+    func slowPIDResolution() {
+        let switcher = WindowSwitcher(panel: self, tracker: tracker, enumerator: self,
+                                      now: { self.time }, currentPID: {
+            self.time += 0.5
+            return self.activePID
+        }) { window in self.activated.append(window.id) }
+        switcher.begin(mode: .allApps, frontmostPID: 100)
+        switcher.confirm()
+        time += 0.05
+        scans[0]([window(1), window(2)], 1)
+        #expect(activated.isEmpty)
+        #expect(tracker.sortedWindows().isEmpty)
+    }
+
     @Test("Holding the shortcut shows the queued selection and release uses the latest highlight")
     func releaseAfterScan() {
         let switcher = makeSwitcher()

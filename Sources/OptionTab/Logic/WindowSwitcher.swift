@@ -79,9 +79,10 @@ final class WindowSwitcher {
             guard let self, self.pending === request else { return }
             self.pending = nil
 
-            if let released = request.confirmedAt, self.now() - released > Self.maxReleaseDelay { return }
+            let deadline = request.confirmedAt.map { $0 + Self.maxReleaseDelay } ?? .infinity
+            guard self.now() < deadline else { return }
             guard let frontmostPID, frontmostPID > 0,
-                  let activePID = self.currentPID(),
+                  let activePID = self.currentPID(), self.now() < deadline,
                   self.focusIsCurrent(scan, mode: mode, frontmostPID: frontmostPID,
                                       activePID: activePID, start: start, previous: previous) else { return }
 
@@ -98,6 +99,7 @@ final class WindowSwitcher {
             let index = ((request.position % count) + count) % count
             if request.confirmedAt != nil {
                 // The modifier was released before the scan finished. Skip the panel entirely.
+                guard self.now() < deadline else { return }
                 self.activateWindow(windows[index])
             } else {
                 self.presentedFocus = (activePID, self.tracker.focusSnapshot.revision)
