@@ -137,6 +137,14 @@ final class WindowSwitcher {
         activePID pid: pid_t, start: MRUTracker.FocusSnapshot, previous: Activation?
     ) -> Bool {
         let current = tracker.focusSnapshot
+        // The workspace may identify the active app before its first AX event.
+        // Accept that one event only when it confirms a stable scan of the same app.
+        if previous == nil, pid == frontmostPID, start.window?.pid != pid,
+           current.revision == start.revision &+ 1, !scan.focusChanged,
+           let id = scan.focusedID, current.window == WindowIdentity(pid: pid, id: id) {
+            return true
+        }
+
         // Both AX reads can occur after a silent change. Also compare against
         // the focus already recorded when the shortcut was pressed.
         if pid == frontmostPID, current.revision == start.revision, !scan.focusChanged {

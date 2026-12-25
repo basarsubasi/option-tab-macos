@@ -326,6 +326,18 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
         #expect(!request.authorize())
     }
 
+    @Test("A delayed first focus event must agree with the unchanged frontmost app and the scan",
+          arguments: [1, 3] as [CGWindowID])
+    func delayedInitialFocus(reportedID: CGWindowID) {
+        let switcher = makeSwitcher()
+        tracker.updateFocus(windowID: 2, pid: 200)
+        switcher.begin(mode: .allApps, frontmostPID: 100)
+        switcher.confirm()
+        tracker.updateFocus(windowID: reportedID, pid: 100)
+        scans[0]([window(1), window(2, pid: 200), window(3)], 1)
+        #expect(activated == (reportedID == 1 ? [2] : []))
+    }
+
     @Test("Holding the shortcut shows the queued selection and release uses the latest highlight")
     func releaseAfterScan() {
         let switcher = makeSwitcher()
