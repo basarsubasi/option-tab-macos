@@ -93,6 +93,7 @@ final class SwitcherPanel: NSPanel, SwitcherPresenting {
         }
 
         orderFrontRegardless()
+        syncCloseButtons()
         // Badge queries must never delay the initial highlight or a quick switch.
         badgeRefresh = Task { [weak self, badgeReader] in
             while !Task.isCancelled, let items = self?.windows, !items.isEmpty {
@@ -152,7 +153,18 @@ final class SwitcherPanel: NSPanel, SwitcherPresenting {
                     let y = frame.midY - panelHeight / 2
                     setFrame(NSRect(x: x, y: y, width: panelWidth, height: panelHeight), display: true)
                 }
+                syncCloseButtons()
             }
+        }
+    }
+
+    /// A new icon may be under a stationary pointer without an enter event.
+    /// Refresh button visibility only, preserving the keyboard selection.
+    private func syncCloseButtons() {
+        contentView?.layoutSubtreeIfNeeded()
+        let pointer = mouseLocationOutsideOfEventStream
+        for wrapper in wrapperViews {
+            wrapper.syncCloseButton(at: wrapper.convert(pointer, from: nil))
         }
     }
 
@@ -402,11 +414,16 @@ final class HoverWrapperView: NSView {
         addTrackingArea(area)
     }
 
+    func syncCloseButton(at localPoint: NSPoint) {
+        closeButton.isHidden = !isMousePoint(localPoint, in: bounds)
+    }
+
     override func mouseEntered(with event: NSEvent) {
         closeButton.isHidden = false
     }
 
     override func mouseMoved(with event: NSEvent) {
+        closeButton.isHidden = false
         onHover?(windowItem)
     }
 

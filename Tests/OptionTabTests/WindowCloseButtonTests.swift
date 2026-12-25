@@ -37,6 +37,32 @@ struct WindowCloseButtonTests {
         #expect(icon.hitTest(event.locationInWindow) === icon)
     }
 
+    @Test("Showing or rebuilding an icon beneath a stationary pointer preserves keyboard selection")
+    func stationaryPointer() {
+        let point = NSPoint(x: 16, y: 56)
+        for icon in [wrapper(), wrapper()] {
+            var changedSelection = false
+            icon.onHover = { _ in changedSelection = true }
+            icon.syncCloseButton(at: point)
+            #expect(icon.hitTest(point) === icon.closeButton)
+            icon.syncCloseButton(at: NSPoint(x: 75, y: 56))
+            #expect(icon.closeButton.isHidden)
+            #expect(!changedSelection)
+        }
+    }
+
+    @Test("Mouse movement reveals the button even without a preceding enter event")
+    func movementWithoutEnter() throws {
+        let icon = wrapper()
+        var hovered = false
+        icon.onHover = { _ in hovered = true }
+        let event = try mouseEvent()
+        icon.mouseMoved(with: event)
+        #expect(hovered)
+        #expect(!icon.closeButton.isHidden)
+        #expect(icon.hitTest(event.locationInWindow) === icon.closeButton)
+    }
+
     @Test("An invisible close button passes clicks through to the icon before and after hover")
     func clickThroughWhenInvisible() {
         let icon = NSView(frame: NSRect(x: 0, y: 0, width: 72, height: 72))
