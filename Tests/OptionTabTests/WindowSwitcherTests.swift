@@ -163,6 +163,63 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
         #expect(activated == [2])
     }
 
+    @Test("A second tap returns to the starting window while the first raise is unfinished",
+          arguments: ["beforeRaise", "duringRaise", "sameApp", "afterPanel", "lateFocus", "slowScans"])
+    func unfinishedActivation(scenario: String) throws {
+        var jobs: [(WindowItem, WindowActivation)] = []
+        let switcher = WindowSwitcher(panel: self, tracker: tracker, enumerator: self,
+                                      now: { self.time }, currentPID: { self.activePID }) { item, request in
+            jobs.append((item, request))
+        }
+        let a = window(1)
+        let b = window(2, pid: scenario == "sameApp" ? 100 : 200)
+        let list = [a, b, window(3)]
+        switcher.begin(mode: .allApps, frontmostPID: a.pid)
+        if scenario == "afterPanel" { scans[0](list, a.id) }
+        switcher.confirm()
+        if scenario == "slowScans" { time += 0.29 }
+        if scenario != "afterPanel" { scans[0](list, a.id) }
+        let first = try #require(jobs.first?.1)
+        if scenario == "duringRaise" || scenario == "lateFocus" { #expect(first.authorize()) }
+
+        time += 0.02
+        switcher.begin(mode: .allApps, frontmostPID: a.pid)
+        switcher.confirm()
+        if scenario == "slowScans" { time += 0.12 }
+        scans[1](list, a.id)
+        #expect(jobs.map { $0.0.id } == [2, 1])
+        #expect(!first.authorize())
+        #expect(tracker.focusSnapshot.window == a.identity)
+        if scenario == "lateFocus" {
+            // The in-flight raise took effect after the return scan finished.
+            activePID = b.pid
+            tracker.updateFocus(windowID: b.id, pid: b.pid)
+        }
+        let second = try #require(jobs.last?.1)
+        #expect(second.authorize())
+        #expect(visible.isEmpty)
+    }
+
+    @Test("A cancelled, expired or displaced target cannot change the next selection",
+          arguments: ["cancel", "expired", "newOwner", "silentFocus", "externalFocus"])
+    func discardedActivation(reason: String) {
+        let switcher = makeSwitcher()
+        let a = window(1)
+        let b = window(2, pid: 200)
+        let c = window(3)
+        switcher.begin(mode: .allApps, frontmostPID: a.pid)
+        switcher.confirm()
+        scans[0]([a, b, c], a.id)
+        if reason == "cancel" { switcher.cancel() }
+        if reason == "expired" { time += 1 }
+        if reason == "externalFocus" { tracker.updateFocus(windowID: c.id, pid: c.pid) }
+        switcher.begin(mode: .allApps, frontmostPID: a.pid)
+        switcher.confirm()
+        let changed = reason == "silentFocus" || reason == "externalFocus"
+        scans[1]([a, reason == "newOwner" ? window(2, pid: 300) : b, c], changed ? c.id : a.id)
+        #expect(activated == (changed ? [2, 1] : [2, 2]))
+    }
+
     @Test("The second quick tap accepts the first activation arriving late", arguments: [100, 200] as [pid_t])
     func lateFirstActivation(otherPID: pid_t) {
         let switcher = makeSwitcher()

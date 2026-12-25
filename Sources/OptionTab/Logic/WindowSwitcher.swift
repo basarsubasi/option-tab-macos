@@ -35,10 +35,10 @@ final class WindowSwitcher {
     private struct Activation {
         let target: WindowIdentity
         let revision: UInt64
-        let time: TimeInterval
+        let deadline: TimeInterval
     }
 
-    // Only the immediately following shortcut may consume a delayed focus event.
+    // The next tap may arrive before the selected window has taken focus.
     private var lastActivation: Activation?
 
     // A quick tap must not steal focus long after the user has moved on.
@@ -72,7 +72,11 @@ final class WindowSwitcher {
         let request = Request()
         pending = request
         let start = tracker.focusSnapshot
-        let previous = lastActivation
+        // Determine whether the two taps overlap when the second one starts.
+        // Its own scan can outlast the first activation's deadline.
+        let previous = lastActivation.flatMap {
+            $0.revision == start.revision && now() < $0.deadline ? $0.target : nil
+        }
         lastActivation = nil
         let scanStartedAt = ProcessInfo.processInfo.systemUptime
         enumerator.enumerate(frontmostPID: frontmostPID) { [weak self] scan in
@@ -82,12 +86,16 @@ final class WindowSwitcher {
 
             // Only an automatic switch can go stale while the scan is pending.
             var quickTap: (origin: pid_t, deadline: TimeInterval)?
+            var expected: WindowIdentity?
             if let released = request.confirmedAt {
+                if let previous, scan.windows.contains(where: { $0.hasNativeWindowID && $0.identity == previous }) {
+                    expected = previous
+                }
                 let deadline = released + Self.maxReleaseDelay
                 guard let frontmostPID, frontmostPID > 0, self.now() < deadline,
                       let pid = self.currentPID(), self.now() < deadline,
                       self.focusIsCurrent(scan, mode: mode, frontmostPID: frontmostPID,
-                                          activePID: pid, start: start, previous: previous) else { return }
+                                          activePID: pid, start: start, previous: expected) else { return }
                 quickTap = (pid, deadline)
             }
 
@@ -101,18 +109,31 @@ final class WindowSwitcher {
             }
             guard !windows.isEmpty else { return }
 
+            // Use the first tap's intended order only for this scan. Do not
+            // record a focus event for an AX action that may never run.
+            var arriving: WindowIdentity?
+            if let expected, let quickTap, start.window?.pid == quickTap.origin,
+               self.tracker.focusSnapshot.revision == start.revision,
+               windows.first?.identity == start.window,
+               let index = windows.firstIndex(where: { $0.identity == expected }), index > 0 {
+                windows.insert(windows.remove(at: index), at: 0)
+                arriving = expected
+            }
+
             let count = windows.count
             let index = ((request.position % count) + count) % count
             if let quickTap {
                 guard self.now() < quickTap.deadline else { return }
-                self.activateQuickTap(windows[index], from: quickTap.origin, deadline: quickTap.deadline)
+                self.activateQuickTap(windows[index], from: quickTap.origin,
+                                      deadline: quickTap.deadline, arriving: arriving)
             } else {
                 self.panel.show(with: windows, selectedIndex: index)
             }
         }
     }
 
-    private func activateQuickTap(_ window: WindowItem, from origin: pid_t, deadline: TimeInterval) {
+    private func activateQuickTap(_ window: WindowItem, from origin: pid_t,
+                                  deadline: TimeInterval, arriving: WindowIdentity?) {
         let revision = tracker.focusSnapshot.revision
         let target = window.identity
         let request = WindowActivation(deadline: deadline) { [weak self] started in
@@ -121,13 +142,18 @@ final class WindowSwitcher {
             let focus = self.tracker.focusSnapshot
             // After raising a window we may receive its own focus notification
             // before the remaining activation steps finish.
-            guard pid == origin || (started && pid == target.pid),
-                  focus.revision == revision ||
-                  (started && focus.revision == revision &+ 1 && focus.window == target) else { return false }
-            if !started && window.hasNativeWindowID {
-                self.lastActivation = Activation(target: target, revision: revision, time: self.now())
-            }
-            return true
+            guard pid == origin || pid == arriving?.pid || (started && pid == target.pid) else { return false }
+            if focus.revision == revision { return true }
+            guard focus.revision == revision &+ 1, let focused = focus.window else { return false }
+            return focused == arriving || (started && focused == target)
+        }
+        schedule(window, request, revision: revision)
+    }
+
+    private func schedule(_ window: WindowItem, _ request: WindowActivation, revision: UInt64) {
+        if window.hasNativeWindowID {
+            lastActivation = Activation(target: window.identity, revision: revision,
+                                        deadline: min(request.deadline, now() + Self.maxReleaseDelay))
         }
         activation = request
         activate(window, request)
@@ -135,7 +161,7 @@ final class WindowSwitcher {
 
     private func focusIsCurrent(
         _ scan: WindowScan, mode: HotkeyManager.SwitcherMode, frontmostPID: pid_t,
-        activePID pid: pid_t, start: MRUTracker.FocusSnapshot, previous: Activation?
+        activePID pid: pid_t, start: MRUTracker.FocusSnapshot, previous: WindowIdentity?
     ) -> Bool {
         let current = tracker.focusSnapshot
         if pid == frontmostPID, !scan.focusChanged {
@@ -149,15 +175,12 @@ final class WindowSwitcher {
 
         // A rapid second tap can race the first tap's workspace or AX notification.
         // A different app, sibling window or intervening focus change still cancels it.
-        guard let previous, now() - previous.time <= Self.maxReleaseDelay,
-              previous.revision == start.revision, pid == previous.target.pid,
-              mode == .allApps || pid == frontmostPID,
-              scan.windows.contains(where: { $0.identity == previous.target && $0.hasNativeWindowID })
-        else { return false }
+        guard let previous, pid == previous.pid,
+              mode == .allApps || pid == frontmostPID else { return false }
 
-        let observed = current.revision == start.revision &+ 1 && current.window == previous.target
+        let observed = current.revision == start.revision &+ 1 && current.window == previous
         guard observed || current.revision == start.revision else { return false }
-        let scanned = scan.focusedID == previous.target.id
+        let scanned = scan.focusedID == previous.id
         if scan.focusChanged { return scanned }
         return observed || scanned
     }
@@ -185,8 +208,7 @@ final class WindowSwitcher {
         guard let window else { return }
         // A visible selection is explicit. Only cancellation can revoke it.
         let request = WindowActivation(deadline: .infinity) { _ in true }
-        activation = request
-        activate(window, request)
+        schedule(window, request, revision: tracker.focusSnapshot.revision)
     }
 
     func cancel() {
