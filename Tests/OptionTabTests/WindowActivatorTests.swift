@@ -3,9 +3,29 @@ import Testing
 
 final class WindowActivatorTests {
 
-    // WindowActivator uses AXUIElement which requires Accessibility permissions
-    // and real running apps, so we test the structural aspects here.
-    // Full activation tests require manual verification.
+    @Test("Closing requires an exact native ID and never falls back to the first window")
+    func closeRequiresExactMatch() {
+        var window = WindowItem(id: 42, pid: 100, appName: "Test", title: "", bounds: .zero,
+                                isMinimized: false, appIcon: nil, lastFocusTime: 0)
+        var pressed: [Int] = []
+        func close(_ target: WindowItem, accepted: Bool = true) -> Bool {
+            WindowActivator.close(target, among: [1, 2, 3], id: { [11, nil, 42][$0 - 1] }) {
+                pressed.append($0)
+                return accepted
+            }
+        }
+        #expect(close(window))
+        #expect(pressed == [3])
+        #expect(!close(window, accepted: false))
+        #expect(pressed == [3, 3])
+
+        window.hasNativeWindowID = false
+        #expect(!close(window))
+        let missing = WindowItem(id: 77, pid: 100, appName: "Test", title: "", bounds: .zero,
+                                 isMinimized: false, appIcon: nil, lastFocusTime: 0)
+        #expect(!close(missing))
+        #expect(pressed == [3, 3])
+    }
 
     @Test("WindowItem equality is based on CGWindowID")
     func testWindowItemEquality() {

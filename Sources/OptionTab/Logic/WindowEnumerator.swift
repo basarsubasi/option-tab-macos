@@ -151,19 +151,19 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
 
                 // Preserve the same identity across minimize/restore when AX exposes it.
                 let windowID = FocusTracker.windowID(of: axWindow)
-                    ?? CGWindowID(truncatingIfNeeded: CFHash(axWindow))
 
                 let appIcon = NSRunningApplication(processIdentifier: pid)?.icon
 
                 let windowItem = WindowItem(
-                    id: windowID,
+                    id: windowID ?? CGWindowID(truncatingIfNeeded: CFHash(axWindow)),
                     pid: pid,
                     appName: app.localizedName ?? "",
                     title: title,
                     bounds: bounds,
                     isMinimized: true,
                     appIcon: appIcon,
-                    lastFocusTime: 0
+                    lastFocusTime: 0,
+                    hasNativeWindowID: windowID != nil
                 )
                 minimizedWindows.append(windowItem)
             }

@@ -12,6 +12,8 @@ struct WindowItem: Identifiable, Equatable, Sendable {
     let isMinimized: Bool
     let appIcon: NSImage?
     var lastFocusTime: TimeInterval
+    // A hash can stand in for a missing AX window ID in the panel, never for a close action.
+    var hasNativeWindowID = true
 
     static func == (lhs: WindowItem, rhs: WindowItem) -> Bool {
         lhs.id == rhs.id

@@ -113,40 +113,28 @@ enum WindowActivator {
         }
     }
 
-    /// Closes a window using AXUIElement by simulating a click on the red close button.
+    /// Returns true only when Accessibility accepted the close request.
     @MainActor
-    static func close(_ window: WindowItem) {
-        let appElement = AXUIElementCreateApplication(window.pid)
-        var windowsValue: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(
-            appElement,
-            kAXWindowsAttribute as CFString,
-            &windowsValue
-        )
+    static func close(_ window: WindowItem) -> Bool {
+        let app = AXUIElementCreateApplication(window.pid)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+              let windows = value as? [AXUIElement] else { return false }
 
-        guard result == .success, let axWindows = windowsValue as? [AXUIElement] else { return }
-
-        // Find window by CGWindowID and close it
-        for axWindow in axWindows {
-            var axID: CGWindowID = 0
-            if _AXUIElementGetWindow(axWindow, &axID) == .success, axID == window.id {
-                clickCloseButton(of: axWindow)
-                return
-            }
-        }
-        
-        // Fallback: if no match, close the first window
-        if let first = axWindows.first {
-            clickCloseButton(of: first)
+        return close(window, among: windows, id: FocusTracker.windowID(of:)) { target in
+            var button: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(target, kAXCloseButtonAttribute as CFString, &button) == .success,
+                  let button, CFGetTypeID(button) == AXUIElementGetTypeID() else { return false }
+            return AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success
         }
     }
-    
-    private static func clickCloseButton(of axWindow: AXUIElement) {
-        var closeButtonValue: CFTypeRef?
-        if AXUIElementCopyAttributeValue(axWindow, kAXCloseButtonAttribute as CFString, &closeButtonValue) == .success {
-            // Swift 6 / Foundation bridging quirk: sometimes it's wrapped, but as! AXUIElement works on CFTypeRef.
-            let closeButton = closeButtonValue as! AXUIElement
-            AXUIElementPerformAction(closeButton, kAXPressAction as CFString)
-        }
+
+    static func close<Window>(
+        _ window: WindowItem, among windows: [Window],
+        id: (Window) -> CGWindowID?, pressClose: (Window) -> Bool
+    ) -> Bool {
+        guard window.hasNativeWindowID, window.id != kCGNullWindowID,
+              let target = windows.first(where: { id($0) == window.id }) else { return false }
+        return pressClose(target)
     }
 }
