@@ -46,7 +46,6 @@ final class WindowSwitcher {
     private let now: @MainActor () -> TimeInterval
     private let currentPID: @MainActor () -> pid_t?
     private var pending: Request?
-    private var presentedFocus: (pid: pid_t, revision: UInt64)?
     private let panel: any SwitcherPresenting
     private let tracker: MRUTracker
     private let enumerator: any WindowEnumerating
@@ -70,7 +69,6 @@ final class WindowSwitcher {
         activation?.cancel()
         activation = nil
         if pending != nil { enumerator.cancel() }
-        presentedFocus = nil
         let request = Request()
         pending = request
         let start = tracker.focusSnapshot
@@ -82,36 +80,39 @@ final class WindowSwitcher {
             guard let self, self.pending === request else { return }
             self.pending = nil
 
-            let deadline = request.confirmedAt.map { $0 + Self.maxReleaseDelay } ?? .infinity
-            guard self.now() < deadline else { return }
-            guard let frontmostPID, frontmostPID > 0,
-                  let activePID = self.currentPID(), self.now() < deadline,
-                  self.focusIsCurrent(scan, mode: mode, frontmostPID: frontmostPID,
-                                      activePID: activePID, start: start, previous: previous) else { return }
+            // Only an automatic switch can go stale while the scan is pending.
+            var quickTap: (origin: pid_t, deadline: TimeInterval)?
+            if let released = request.confirmedAt {
+                let deadline = released + Self.maxReleaseDelay
+                guard let frontmostPID, frontmostPID > 0, self.now() < deadline,
+                      let pid = self.currentPID(), self.now() < deadline,
+                      self.focusIsCurrent(scan, mode: mode, frontmostPID: frontmostPID,
+                                          activePID: pid, start: start, previous: previous) else { return }
+                quickTap = (pid, deadline)
+            }
 
             // Reconcile all apps before filtering to preserve the other apps' history.
             var windows = self.tracker.reconcile(scan.windows, focusedWindowID: scan.focusedID,
                                                  allWindowOwners: scan.allWindowOwners,
                                                  scanStartedAt: scanStartedAt)
             if mode == .currentApp {
+                guard let frontmostPID, frontmostPID > 0 else { return }
                 windows = windows.filter { $0.pid == frontmostPID }
             }
             guard !windows.isEmpty else { return }
 
             let count = windows.count
             let index = ((request.position % count) + count) % count
-            if request.confirmedAt != nil {
-                // The modifier was released before the scan finished. Skip the panel entirely.
-                guard self.now() < deadline else { return }
-                self.activateWindow(windows[index], from: activePID, deadline: deadline)
+            if let quickTap {
+                guard self.now() < quickTap.deadline else { return }
+                self.activateQuickTap(windows[index], from: quickTap.origin, deadline: quickTap.deadline)
             } else {
-                self.presentedFocus = (activePID, self.tracker.focusSnapshot.revision)
                 self.panel.show(with: windows, selectedIndex: index)
             }
         }
     }
 
-    private func activateWindow(_ window: WindowItem, from origin: pid_t, deadline: TimeInterval) {
+    private func activateQuickTap(_ window: WindowItem, from origin: pid_t, deadline: TimeInterval) {
         let revision = tracker.focusSnapshot.revision
         let target = window.identity
         let request = WindowActivation(deadline: deadline) { [weak self] started in
@@ -183,31 +184,23 @@ final class WindowSwitcher {
         if let pending {
             if pending.confirmedAt == nil { pending.confirmedAt = now() }
         } else {
-            let deadline = now() + Self.maxReleaseDelay
-            guard let presentedFocus, currentPID() == presentedFocus.pid,
-                  tracker.focusSnapshot.revision == presentedFocus.revision else {
-                cancel()
-                return
-            }
-            let selected = panel.selectedWindow
-            cancel()
-            if let selected { activateWindow(selected, from: presentedFocus.pid, deadline: deadline) }
+            select(panel.selectedWindow)
         }
     }
 
     func select(_ window: WindowItem?) {
-        let deadline = now() + Self.maxReleaseDelay
         cancel()
-        if let window, let pid = currentPID() {
-            activateWindow(window, from: pid, deadline: deadline)
-        }
+        guard let window else { return }
+        // A visible selection is explicit. Only cancellation can revoke it.
+        let request = WindowActivation(deadline: .infinity) { _ in true }
+        activation = request
+        activate(window, request)
     }
 
     func cancel() {
         activation?.cancel()
         activation = nil
         enumerator.cancel()
-        presentedFocus = nil
         pending = nil
         lastActivation = nil
         panel.hide()

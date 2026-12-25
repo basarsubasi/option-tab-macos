@@ -246,18 +246,51 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
         #expect(activated == [1])
     }
 
-    @Test("A held shortcut cannot revive the old app when focus changes before or after presentation",
+    @Test("Holding Option+Q keeps the original app and honors the selection across focus changes",
           arguments: [true, false])
     func appChangeWhileHeld(beforeScan: Bool) {
         let switcher = makeSwitcher()
         switcher.begin(mode: .currentApp, frontmostPID: 100)
         if beforeScan { activePID = 200 }
-        scans[0]([window(1), window(2)], 1)
+        focusChangedDuringScan = beforeScan
+        scans[0]([window(1), window(2), window(3, pid: 200)], 1)
+        #expect(visible.map(\.id) == [1, 2])
+        #expect(selectedWindow?.id == 2)
         activePID = 200
+        tracker.updateFocus(windowID: 3, pid: 200)
         switcher.confirm()
-        #expect(activated.isEmpty)
-        #expect(showCount == (beforeScan ? 0 : 1))
+        #expect(activated == [2])
         #expect(visible.isEmpty)
+    }
+
+    @Test("Holding Option+Tab can present a list even when the active PID is unavailable")
+    func heldWithUnknownOrigin() {
+        let switcher = makeSwitcher()
+        switcher.begin(mode: .allApps, frontmostPID: nil)
+        scans[0]([window(1), window(2)], nil)
+        #expect(showCount == 1)
+        switcher.confirm()
+        #expect(activated == [2])
+    }
+
+    @Test("An explicit keyboard or mouse choice survives later focus changes and the quick-tap cutoff",
+          arguments: [true, false])
+    func explicitSelection(mouse: Bool) throws {
+        var prepared: WindowActivation?
+        let switcher = WindowSwitcher(panel: self, tracker: tracker, enumerator: self,
+                                      now: { self.time }, currentPID: { self.activePID }) { _, request in
+            prepared = request
+        }
+        switcher.begin(mode: .allApps, frontmostPID: 100)
+        scans[0]([window(1), window(2)], 1)
+        if mouse { switcher.select(selectedWindow) } else { switcher.confirm() }
+        let request = try #require(prepared)
+        time += 1
+        activePID = 300
+        tracker.updateFocus(windowID: 3, pid: 300)
+        #expect(request.authorize())
+        switcher.cancel()
+        #expect(!request.authorize())
     }
 
     @Test("An unknown frontmost app cannot authorize an automatic switch")
