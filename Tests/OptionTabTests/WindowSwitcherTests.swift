@@ -471,6 +471,44 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
         #expect(tracker.sortedWindows().isEmpty)
     }
 
+    @Test("Rapid taps before any scan completes still toggle between the two most recent windows",
+          arguments: [2, 3, 4])
+    func overlappingScans(taps: Int) {
+        let switcher = makeSwitcher()
+        for _ in 0..<taps {
+            switcher.begin(mode: .allApps, frontmostPID: 100)
+            switcher.confirm()
+            time += 0.03
+        }
+        for scan in scans.reversed() {
+            scan([window(1), window(2, pid: 200), window(3)], 1)
+        }
+        // No raise was started, so an even number of taps needs no AX work.
+        #expect(activated == (taps.isMultiple(of: 2) ? [] : [2]))
+        #expect(showCount == 0)
+    }
+
+    @Test("An earlier scan cannot consume a held shortcut or one after expiry or a focus change",
+          arguments: ["held", "expired", "app", "window"])
+    func independentScans(reason: String) {
+        let switcher = makeSwitcher()
+        tracker.updateFocus(windowID: 1, pid: 100)
+        switcher.begin(mode: .allApps, frontmostPID: 100)
+        switcher.confirm()
+        if reason == "expired" { time += 1 }
+        if reason == "window" { tracker.updateFocus(windowID: 3, pid: 100) }
+        let pid: pid_t = reason == "app" ? 200 : 100
+        let focused: CGWindowID = reason == "app" ? 2 : reason == "window" ? 3 : 1
+        switcher.begin(mode: .allApps, frontmostPID: pid)
+        if reason != "held" { switcher.confirm() }
+        for scan in scans { scan([window(1), window(2, pid: 200), window(3)], focused) }
+        if reason == "held" {
+            #expect(selectedWindow?.id == 2)
+            switcher.confirm()
+        }
+        #expect(activated == (focused == 1 ? [2] : [1]))
+    }
+
     @Test("An older scan cannot activate a window or consume a newer current-app request")
     func supersededScan() {
         let switcher = makeSwitcher()

@@ -27,6 +27,12 @@ protocol WindowEnumerating {
 @MainActor
 final class WindowSwitcher {
     private final class Request {
+        typealias Origin = (mode: HotkeyManager.SwitcherMode, pid: pid_t?, revision: UInt64)
+        let origin: Origin
+        var pairsWithPrevious = false
+
+        init(origin: Origin) { self.origin = origin }
+
         // Start one window past the current window, then apply any queued steps.
         var position = 1
         var confirmedAt: TimeInterval?
@@ -68,10 +74,15 @@ final class WindowSwitcher {
     func begin(mode: HotkeyManager.SwitcherMode, frontmostPID: pid_t?) {
         activation?.cancel()
         activation = nil
-        if pending != nil { enumerator.cancel() }
-        let request = Request()
-        pending = request
         let start = tracker.focusSnapshot
+        let request = Request(origin: (mode, frontmostPID, start.revision))
+        if let pending {
+            enumerator.cancel()
+            if pending.origin == request.origin, pending.position == 1, let released = pending.confirmedAt {
+                request.pairsWithPrevious = now() < released + Self.maxReleaseDelay
+            }
+        }
+        pending = request
         // Determine whether the two taps overlap when the second one starts.
         // Its own scan can outlast the first activation's deadline.
         let previous = lastActivation.flatMap {
@@ -197,7 +208,14 @@ final class WindowSwitcher {
 
     func confirm() {
         if let pending {
-            if pending.confirmedAt == nil { pending.confirmedAt = now() }
+            guard pending.confirmedAt == nil else { return }
+            // Two simple taps before either scan completes leave focus where
+            // it started. Holding or cycling the second shortcut still works.
+            if pending.pairsWithPrevious && pending.position == 1 {
+                cancel()
+            } else {
+                pending.confirmedAt = now()
+            }
         } else {
             select(panel.selectedWindow)
         }
