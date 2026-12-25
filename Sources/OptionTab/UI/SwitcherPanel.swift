@@ -2,7 +2,7 @@ import AppKit
 
 /// The horizontal icon strip panel that appears when the shortcut is pressed.
 @MainActor
-final class SwitcherPanel: NSPanel {
+final class SwitcherPanel: NSPanel, SwitcherPresenting {
     private var windows: [WindowItem] = []
     private var selectedIndex = 0
     private var iconViews: [NSImageView] = []
@@ -48,14 +48,13 @@ final class SwitcherPanel: NSPanel {
 
     // MARK: - Public
 
-    /// Show the panel with the given windows, starting selection at index 1 (second-most-recent).
-    func show(with windows: [WindowItem]) {
+    func show(with windows: [WindowItem], selectedIndex: Int) {
         // Re-apply colors to ensure they adapt to theme changes if layer-backed
         appNameLabel.textColor = .labelColor
         windowTitleLabel.textColor = .secondaryLabelColor
 
         self.windows = windows
-        self.selectedIndex = windows.count > 1 ? 1 : 0
+        self.selectedIndex = selectedIndex
 
         rebuildIconViews()
 

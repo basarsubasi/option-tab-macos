@@ -4,11 +4,11 @@ import CoreGraphics
 
 /// Enumerates accessible windows on a background queue,
 /// delivering results to the main queue.
-final class WindowEnumerator: @unchecked Sendable {
+final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.optiontab.enumerator", qos: .userInitiated)
 
     /// Enumerate all accessible windows and deliver the result on the main queue.
-    func enumerate(frontmostPID: pid_t?, completion: @escaping @Sendable ([WindowItem], CGWindowID?) -> Void) {
+    func enumerate(frontmostPID: pid_t?, completion: @escaping @MainActor ([WindowItem], CGWindowID?) -> Void) {
         queue.async {
             let onScreen = self.enumerateOnScreen()
             // Some apps don't post AX focus changes. Check the actual window

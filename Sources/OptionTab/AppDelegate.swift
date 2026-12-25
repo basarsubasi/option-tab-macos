@@ -6,14 +6,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuBarController: MenuBarController?
     private var hotkeyManager: HotkeyManager?
     private let mruTracker = MRUTracker()
-    private var switcherPanel: SwitcherPanel?
-    private let windowEnumerator = WindowEnumerator()
+    private lazy var switcherPanel = SwitcherPanel()
+    private lazy var switcher = WindowSwitcher(panel: switcherPanel, tracker: mruTracker)
     private var accessibilityTimer: Timer?
     private lazy var focusTracker = FocusTracker(tracker: mruTracker)
-
-    // State to handle fast hotkey presses during enumeration
-    private var isEnumerating = false
-    private var pendingCycleSteps = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSLog("[OptionTab] App launched")
@@ -31,11 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.applicationIconImage = NSImage(contentsOfFile: iconPath)
         }
 
-        // Initialize core components
-        let panel = SwitcherPanel()
-        switcherPanel = panel
-        
-        panel.onCloseWindow = { [weak self] window in
+        switcherPanel.onCloseWindow = { [weak self] window in
             Task { @MainActor in
                 guard let self = self else { return }
                 // 1. Physically close the window via Accessibility
@@ -43,15 +35,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // 2. Remove it from the MRU queue so it doesn't reappear
                 self.mruTracker.removeWindow(windowID: window.id)
                 // 3. Remove it from the UI immediately
-                self.switcherPanel?.removeWindow(withId: window.id)
+                self.switcherPanel.removeWindow(withId: window.id)
             }
         }
         
-        panel.onSelectWindow = { [weak self] window in
-            Task { @MainActor in
-                self?.hotkeyManager?.forceDeactivate()
-                self?.activateWindow(window)
-            }
+        switcherPanel.onSelectWindow = { [weak self] window in
+            self?.hotkeyManager?.forceDeactivate()
+            self?.switcher.select(window)
         }
 
         let hotkey = HotkeyManager()
@@ -60,38 +50,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menuBar = MenuBarController()
         menuBarController = menuBar
 
-        // Wire up hotkey → switcher panel
+        // Keep input events in delivery order alongside main-queue scan completions.
         hotkey.onActivate = { [weak self] mode in
-            Task { @MainActor in
-                self?.isEnumerating = true
-                self?.pendingCycleSteps = 0
-                self?.showSwitcher(mode: mode)
+            DispatchQueue.main.async {
+                let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                self?.switcher.begin(mode: mode, frontmostPID: pid)
             }
         }
         hotkey.onCycle = { [weak self] forward in
-            Task { @MainActor in
-                guard let self = self else { return }
-                if self.isEnumerating {
-                    self.pendingCycleSteps += (forward ? 1 : -1)
-                } else {
-                    if forward {
-                        self.switcherPanel?.cycleNext()
-                    } else {
-                        self.switcherPanel?.cyclePrevious()
-                    }
-                }
-            }
+            DispatchQueue.main.async { self?.switcher.cycle(forward: forward) }
         }
         hotkey.onDeactivate = { [weak self] _ in
-            Task { @MainActor in
-                let selected = self?.switcherPanel?.selectedWindow
-                self?.activateWindow(selected)
-            }
+            DispatchQueue.main.async { self?.switcher.confirm() }
         }
         hotkey.onCancel = { [weak self] in
-            Task { @MainActor in
-                self?.switcherPanel?.hide()
-            }
+            DispatchQueue.main.async { self?.switcher.cancel() }
         }
 
         // Start menu bar
@@ -132,41 +105,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
-    }
-
-    private func showSwitcher(mode: HotkeyManager.SwitcherMode) {
-        let scanStartedAt = ProcessInfo.processInfo.systemUptime
-        let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        windowEnumerator.enumerate(frontmostPID: frontmostPID) { [weak self] liveWindows, focusedID in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.isEnumerating = false
-
-                // Always reconcile the full snapshot so current-app switching
-                // doesn't discard the focus history of other applications.
-                var sorted = self.mruTracker.reconcile(liveWindows, focusedWindowID: focusedID,
-                                                       scanStartedAt: scanStartedAt)
-                if mode == .currentApp, let frontmostPID {
-                    sorted = sorted.filter { $0.pid == frontmostPID }
-                }
-
-                self.switcherPanel?.show(with: sorted)
-
-                // Apply any tab presses that happened while we were enumerating
-                if self.pendingCycleSteps > 0 {
-                    for _ in 0..<self.pendingCycleSteps { self.switcherPanel?.cycleNext() }
-                } else if self.pendingCycleSteps < 0 {
-                    for _ in 0..<abs(self.pendingCycleSteps) { self.switcherPanel?.cyclePrevious() }
-                }
-                self.pendingCycleSteps = 0
-            }
-        }
-    }
-
-    private func activateWindow(_ window: WindowItem?) {
-        switcherPanel?.hide()
-        guard let window = window else { return }
-        WindowActivator.activate(window)
     }
 
     // MARK: - Dock Menu & Theme Management
