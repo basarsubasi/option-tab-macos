@@ -19,7 +19,8 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
 
     private func makeSwitcher() -> WindowSwitcher {
         WindowSwitcher(panel: self, tracker: tracker, enumerator: self,
-                       now: { self.time }, currentPID: { self.activePID }) { window in
+                       now: { self.time }, currentPID: { self.activePID }) { window, request in
+            guard request.authorize() else { return }
             self.activated.append(window.id)
         }
     }
@@ -274,13 +275,55 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
                                       now: { self.time }, currentPID: {
             self.time += 0.5
             return self.activePID
-        }) { window in self.activated.append(window.id) }
+        }) { window, _ in self.activated.append(window.id) }
         switcher.begin(mode: .allApps, frontmostPID: 100)
         switcher.confirm()
         time += 0.05
         scans[0]([window(1), window(2)], 1)
         #expect(activated.isEmpty)
         #expect(tracker.sortedWindows().isEmpty)
+    }
+
+    @Test("Background AX work loses authorization on expiry, cancellation, a newer tap or external focus",
+          arguments: ["timeout", "cancel", "new", "app", "window"])
+    func pendingActivation(reason: String) throws {
+        var prepared: WindowActivation?
+        let switcher = WindowSwitcher(panel: self, tracker: tracker, enumerator: self,
+                                      now: { self.time }, currentPID: { self.activePID }) { _, request in
+            prepared = request
+        }
+        switcher.begin(mode: .allApps, frontmostPID: 100)
+        switcher.confirm()
+        time += 0.2
+        scans[0]([window(1), window(2, pid: 200)], 1)
+        let request = try #require(prepared)
+        switch reason {
+        case "timeout": time += 0.2
+        case "cancel": switcher.cancel()
+        case "new": switcher.begin(mode: .allApps, frontmostPID: 100)
+        case "app": activePID = 300
+        default: tracker.updateFocus(windowID: 4, pid: 100)
+        }
+        #expect(!request.authorize())
+    }
+
+    @Test("An AX action can focus its own target but cannot authorize further actions after expiration")
+    func recheckActivation() throws {
+        var prepared: WindowActivation?
+        let switcher = WindowSwitcher(panel: self, tracker: tracker, enumerator: self,
+                                      now: { self.time }, currentPID: { self.activePID }) { _, request in
+            prepared = request
+        }
+        switcher.begin(mode: .allApps, frontmostPID: 100)
+        switcher.confirm()
+        scans[0]([window(1), window(2, pid: 200)], 1)
+        let request = try #require(prepared)
+        #expect(request.authorize())
+        activePID = 200
+        tracker.updateFocus(windowID: 2, pid: 200)
+        #expect(request.authorize())
+        time += 0.5
+        #expect(!request.authorize())
     }
 
     @Test("Holding the shortcut shows the queued selection and release uses the latest highlight")

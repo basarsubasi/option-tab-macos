@@ -5,112 +5,88 @@
 @discardableResult
 func _AXUIElementGetWindow(_ element: AXUIElement, _ id: inout CGWindowID) -> AXError
 
-/// Activates a window: unminimizes if needed, raises, and focuses the owning app.
-enum WindowActivator {
-    /// Activate the given window.
-    @MainActor
-    static func activate(_ window: WindowItem) {
-        let pid = window.pid
+/// One authorization per focus-changing action. Background AX preparation
+/// may outlive the shortcut, its deadline, or even the original application.
+@MainActor
+final class WindowActivation {
+    let deadline: TimeInterval
+    private let isCurrent: (Bool) -> Bool
+    private var started = false
+    private var cancelled = false
+    fileprivate var worker: Task<Void, Never>?
 
-        // If minimized, unminimize via AXUIElement
-        if window.isMinimized, AccessibilityHelper.isAccessibilityGranted {
-            unminimize(window: window)
-        }
-
-        // Raise the window via AXUIElement (if Accessibility is granted)
-        if AccessibilityHelper.isAccessibilityGranted {
-            raiseAXWindow(window: window)
-        }
-
-        // Activate the owning app
-        if let app = NSRunningApplication(processIdentifier: pid) {
-            app.activate(options: [.activateIgnoringOtherApps])
-        }
+    init(deadline: TimeInterval, isCurrent: @escaping (Bool) -> Bool) {
+        self.deadline = deadline
+        self.isCurrent = isCurrent
     }
 
-    /// Unminimize a window using AXUIElement.
-    @MainActor
-    private static func unminimize(window: WindowItem) {
-        let appElement = AXUIElementCreateApplication(window.pid)
-        var windowsValue: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(
-            appElement,
-            kAXWindowsAttribute as CFString,
-            &windowsValue
-        )
+    func cancel() {
+        cancelled = true
+        worker?.cancel()
+        worker = nil
+    }
 
-        guard result == .success else {
-            // Fallback: activate the app, which may restore the window
-            if let app = NSRunningApplication(processIdentifier: window.pid) {
+    func authorize() -> Bool {
+        guard !cancelled, isCurrent(started) else {
+            cancelled = true
+            return false
+        }
+        started = true
+        return true
+    }
+}
+
+enum WindowActivator {
+    @MainActor
+    static func activate(_ window: WindowItem, _ request: WindowActivation) {
+        let budget = AXScanBudget(deadline: request.deadline)
+        request.worker = Task.detached(priority: .userInitiated) {
+            guard let app = NSRunningApplication(processIdentifier: window.pid),
+                  !app.isTerminated else { return }
+
+            if AccessibilityHelper.isAccessibilityGranted {
+                guard await raise(window, request: request, budget: budget) else { return }
+            }
+
+            await MainActor.run {
+                guard !app.isTerminated, request.authorize() else { return }
                 app.activate(options: [.activateIgnoringOtherApps])
             }
-            return
-        }
-
-        guard let axWindows = windowsValue as? [AXUIElement] else { return }
-
-        // Find the matching window robustly by its CGWindowID
-        for axWindow in axWindows {
-            var isMinimizedValue: CFTypeRef?
-            let minimizedResult = AXUIElementCopyAttributeValue(
-                axWindow,
-                kAXMinimizedAttribute as CFString,
-                &isMinimizedValue
-            )
-
-            guard minimizedResult == .success,
-                  let isMinimized = isMinimizedValue as? Bool,
-                  isMinimized else { continue }
-
-            var axID: CGWindowID = 0
-            if _AXUIElementGetWindow(axWindow, &axID) == .success, axID == window.id {
-                AXUIElementSetAttributeValue(axWindow, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-                AXUIElementPerformAction(axWindow, kAXRaiseAction as CFString)
-                return
-            }
-        }
-
-        // If no precise match, unminimize the first minimized window for this app
-        for axWindow in axWindows {
-            var isMinimizedValue: CFTypeRef?
-            let minimizedResult = AXUIElementCopyAttributeValue(
-                axWindow,
-                kAXMinimizedAttribute as CFString,
-                &isMinimizedValue
-            )
-
-            if minimizedResult == .success,
-               let isMinimized = isMinimizedValue as? Bool,
-               isMinimized {
-                AXUIElementSetAttributeValue(axWindow, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-                AXUIElementPerformAction(axWindow, kAXRaiseAction as CFString)
-                return
-            }
         }
     }
 
-    /// Raise an AXUIElement window.
-    @MainActor
-    private static func raiseAXWindow(window: WindowItem) {
-        let appElement = AXUIElementCreateApplication(window.pid)
-        var windowsValue: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(
-            appElement,
-            kAXWindowsAttribute as CFString,
-            &windowsValue
-        )
-
-        guard result == .success, let axWindows = windowsValue as? [AXUIElement] else { return }
-
-        // Try to find and raise the window by its CGWindowID
-        for axWindow in axWindows {
-            var axID: CGWindowID = 0
-            if _AXUIElementGetWindow(axWindow, &axID) == .success, axID == window.id {
-                AXUIElementPerformAction(axWindow, kAXRaiseAction as CFString)
-                AXUIElementSetAttributeValue(axWindow, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-                return
-            }
+    /// Read the target once off the main actor. Each AX call gets at most
+    /// the time still available to this shortcut, including any queue delay.
+    private static func raise(_ window: WindowItem, request: WindowActivation, budget: AXScanBudget) async -> Bool {
+        let element = AXUIElementCreateApplication(window.pid)
+        guard budget.prepare(element) else { return false }
+        var value: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value)
+        // Apps without AX windows still support application activation.
+        if result == .attributeUnsupported || result == .notImplemented || result == .noValue {
+            return !window.isMinimized
         }
+        guard result == .success, let windows = value as? [AXUIElement] else { return false }
+        let target = windows.first { candidate in
+            guard budget.prepare(candidate) else { return false }
+            if window.hasNativeWindowID {
+                return FocusTracker.windowID(of: candidate) == window.id
+            }
+            return CGWindowID(truncatingIfNeeded: CFHash(candidate)) == window.id
+        }
+        guard let target else { return windows.isEmpty && !window.isMinimized }
+
+        if window.isMinimized {
+            guard await request.authorize(), budget.prepare(target),
+                  AXUIElementSetAttributeValue(target, kAXMinimizedAttribute as CFString,
+                                               kCFBooleanFalse) == .success else { return false }
+        }
+        guard await request.authorize(), budget.prepare(target) else { return false }
+        let raised = AXUIElementPerformAction(target, kAXRaiseAction as CFString)
+        guard raised != .cannotComplete, raised != .invalidUIElement,
+              await request.authorize(), budget.prepare(target) else { return false }
+        let focused = AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        return focused != .cannotComplete && focused != .invalidUIElement
     }
 
     /// Returns true only when Accessibility accepted the close request.

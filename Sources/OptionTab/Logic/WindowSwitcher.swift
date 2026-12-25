@@ -50,13 +50,14 @@ final class WindowSwitcher {
     private let panel: any SwitcherPresenting
     private let tracker: MRUTracker
     private let enumerator: any WindowEnumerating
-    private let activate: @MainActor (WindowItem) -> Void
+    private var activation: WindowActivation?
+    private let activate: @MainActor (WindowItem, WindowActivation) -> Void
 
     init(panel: any SwitcherPresenting, tracker: MRUTracker,
          enumerator: any WindowEnumerating = WindowEnumerator(),
          now: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          currentPID: @escaping @MainActor () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.resolvedPID() },
-         activate: @escaping @MainActor (WindowItem) -> Void = WindowActivator.activate) {
+         activate: @escaping @MainActor (WindowItem, WindowActivation) -> Void = WindowActivator.activate) {
         self.now = now
         self.currentPID = currentPID
         self.panel = panel
@@ -66,6 +67,8 @@ final class WindowSwitcher {
     }
 
     func begin(mode: HotkeyManager.SwitcherMode, frontmostPID: pid_t?) {
+        activation?.cancel()
+        activation = nil
         if pending != nil { enumerator.cancel() }
         presentedFocus = nil
         let request = Request()
@@ -100,7 +103,7 @@ final class WindowSwitcher {
             if request.confirmedAt != nil {
                 // The modifier was released before the scan finished. Skip the panel entirely.
                 guard self.now() < deadline else { return }
-                self.activateWindow(windows[index])
+                self.activateWindow(windows[index], from: activePID, deadline: deadline)
             } else {
                 self.presentedFocus = (activePID, self.tracker.focusSnapshot.revision)
                 self.panel.show(with: windows, selectedIndex: index)
@@ -108,11 +111,25 @@ final class WindowSwitcher {
         }
     }
 
-    private func activateWindow(_ window: WindowItem) {
-        if window.hasNativeWindowID {
-            lastActivation = Activation(target: window.identity, revision: tracker.focusSnapshot.revision, time: now())
+    private func activateWindow(_ window: WindowItem, from origin: pid_t, deadline: TimeInterval) {
+        let revision = tracker.focusSnapshot.revision
+        let target = window.identity
+        let request = WindowActivation(deadline: deadline) { [weak self] started in
+            guard let self, self.now() < deadline,
+                  let pid = self.currentPID(), self.now() < deadline else { return false }
+            let focus = self.tracker.focusSnapshot
+            // After raising a window we may receive its own focus notification
+            // before the remaining activation steps finish.
+            guard pid == origin || (started && pid == target.pid),
+                  focus.revision == revision ||
+                  (started && focus.revision == revision &+ 1 && focus.window == target) else { return false }
+            if !started && window.hasNativeWindowID {
+                self.lastActivation = Activation(target: target, revision: revision, time: self.now())
+            }
+            return true
         }
-        activate(window)
+        activation = request
+        activate(window, request)
     }
 
     private func focusIsCurrent(
@@ -158,21 +175,29 @@ final class WindowSwitcher {
         if let pending {
             if pending.confirmedAt == nil { pending.confirmedAt = now() }
         } else {
+            let deadline = now() + Self.maxReleaseDelay
             guard let presentedFocus, currentPID() == presentedFocus.pid,
                   tracker.focusSnapshot.revision == presentedFocus.revision else {
                 cancel()
                 return
             }
-            select(panel.selectedWindow)
+            let selected = panel.selectedWindow
+            cancel()
+            if let selected { activateWindow(selected, from: presentedFocus.pid, deadline: deadline) }
         }
     }
 
     func select(_ window: WindowItem?) {
+        let deadline = now() + Self.maxReleaseDelay
         cancel()
-        if let window { activateWindow(window) }
+        if let window, let pid = currentPID() {
+            activateWindow(window, from: pid, deadline: deadline)
+        }
     }
 
     func cancel() {
+        activation?.cancel()
+        activation = nil
         enumerator.cancel()
         presentedFocus = nil
         pending = nil

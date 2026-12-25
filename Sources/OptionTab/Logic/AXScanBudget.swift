@@ -6,6 +6,10 @@ import Foundation
 struct AXScanBudget {
     private let deadline: TimeInterval
 
+    init(deadline: TimeInterval) {
+        self.deadline = deadline
+    }
+
     init(seconds: TimeInterval, start: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         deadline = start + seconds
     }
