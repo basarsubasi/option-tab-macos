@@ -10,6 +10,12 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
     /// Enumerate all accessible windows and deliver the result on the main queue.
     func enumerate(frontmostPID: pid_t?, completion: @escaping @MainActor (WindowScan) -> Void) {
         queue.async {
+            // Some apps never post focus-change notifications. Compare AX focus
+            // before and after the scan without blocking the main thread.
+            let canReadAX = AccessibilityHelper.isAccessibilityGranted
+            let initialFocus = canReadAX ? frontmostPID.flatMap {
+                FocusTracker.focusedWindowID(for: $0, timeout: 0.04)
+            } : nil
             let owners = Self.allWindowOwners()
             let options: CGWindowListOption = [.excludeDesktopElements, .optionOnScreenOnly]
             let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
@@ -18,18 +24,20 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
             let regular = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
             let apps = Self.resolvedApplications(regular) { $0.resolvedPID(owners: candidates) }
             let onScreen = WindowFilter.filterOnScreenWindows(from: list, validPIDs: Set(apps.map(\.pid)))
+            let minimized = canReadAX ? self.enumerateMinimized(apps) : []
+            let finalFocus = initialFocus == nil ? nil : frontmostPID.flatMap {
+                FocusTracker.focusedWindowID(for: $0, timeout: 0.04)
+            }
             let focusedID = Self.focusedID(in: onScreen, frontmostPID: frontmostPID,
-                                           focusedWindow: FocusTracker.focusedWindowID(for:))
-            let minimized = AccessibilityHelper.isAccessibilityGranted
-                ? self.enumerateMinimized(apps)
-                : []
+                                           reportedID: finalFocus ?? initialFocus)
             let merged = WindowFilter.mergeMinimizedWindows(
                 onScreen: onScreen,
                 minimized: minimized
             )
-            let filtered = WindowFilter.filterForCurrentSpace(windows: merged)
+            let filtered = WindowFilter.filterForCurrentSpace(windows: merged, accessibilityGranted: canReadAX)
             DispatchQueue.main.async {
-                completion(WindowScan(windows: filtered, focusedID: focusedID, allWindowOwners: owners))
+                completion(WindowScan(windows: filtered, focusedID: focusedID, allWindowOwners: owners,
+                                      focusChanged: finalFocus != nil && finalFocus != initialFocus))
             }
         }
     }
@@ -59,19 +67,21 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
     }
 
     static func focusedID(
-        in windows: [WindowItem], frontmostPID: pid_t?, focusedWindow: (pid_t) -> CGWindowID?
+        in windows: [WindowItem], frontmostPID: pid_t?, reportedID: CGWindowID?
     ) -> CGWindowID? {
         guard let pid = frontmostPID, pid > 0 else { return nil }
-        if let id = focusedWindow(pid), windows.contains(where: { $0.pid == pid && $0.id == id }) {
+        if let id = reportedID, windows.contains(where: { $0.pid == pid && $0.id == id }) {
             return id
         }
         return windows.first { $0.pid == pid }?.id
     }
 
     private func enumerateMinimized(_ apps: [(app: NSRunningApplication, pid: pid_t)]) -> [WindowItem] {
+        let budget = AXScanBudget(seconds: 0.15)
         var minimizedWindows: [WindowItem] = []
         for (app, pid) in apps {
             let appElement = AXUIElementCreateApplication(pid)
+            guard budget.prepare(appElement) else { continue }
             var windowsValue: CFTypeRef?
             let result = AXUIElementCopyAttributeValue(
                 appElement,
@@ -84,6 +94,7 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
             }
 
             for axWindow in axWindows {
+                guard budget.prepare(axWindow) else { break }
                 var isMinimizedValue: CFTypeRef?
                 let minimizedResult = AXUIElementCopyAttributeValue(
                     axWindow,
@@ -97,36 +108,23 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
                     continue
                 }
 
-                // Get window title
-                var titleValue: CFTypeRef?
-                let titleResult = AXUIElementCopyAttributeValue(
-                    axWindow,
-                    kAXTitleAttribute as CFString,
-                    &titleValue
-                )
-                let title = (titleResult == .success) ? (titleValue as? String ?? "") : ""
-
-                // Get window position and size
-                var positionValue: CFTypeRef?
-                let posResult = AXUIElementCopyAttributeValue(
-                    axWindow,
-                    kAXPositionAttribute as CFString,
-                    &positionValue
-                )
-                var sizeValue: CFTypeRef?
-                let sizeResult = AXUIElementCopyAttributeValue(
-                    axWindow,
-                    kAXSizeAttribute as CFString,
-                    &sizeValue
-                )
-
+                // Read optional metadata in one round trip so a stalled app
+                // cannot spend the per-element timeout on every attribute.
+                var title = ""
                 var bounds: CGRect = .zero
-                if posResult == .success, sizeResult == .success {
+                let attributes = [kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute] as CFArray
+                var result: CFArray?
+                if budget.prepare(axWindow),
+                   AXUIElementCopyMultipleAttributeValues(axWindow, attributes, [], &result) == .success,
+                   let values = result as? [Any], values.count == 3 {
+                    title = values[0] as? String ?? ""
+                    let position = values[1] as CFTypeRef
+                    let size = values[2] as CFTypeRef
                     var point = CGPoint.zero
                     var cgSize = CGSize.zero
-                    if let posVal = positionValue, let sizeVal = sizeValue,
-                       AXValueGetValue(posVal as! AXValue, .cgPoint, &point),
-                       AXValueGetValue(sizeVal as! AXValue, .cgSize, &cgSize) {
+                    if CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
+                       AXValueGetValue(position as! AXValue, .cgPoint, &point),
+                       AXValueGetValue(size as! AXValue, .cgSize, &cgSize) {
                         bounds = CGRect(origin: point, size: cgSize)
                     }
                 }

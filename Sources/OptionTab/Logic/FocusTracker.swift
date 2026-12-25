@@ -80,10 +80,10 @@ final class FocusTracker: @unchecked Sendable {
         queue.async { [self] in removeObserver(for: pid) }
     }
 
-    static func focusedWindowID(for pid: pid_t) -> CGWindowID? {
+    static func focusedWindowID(for pid: pid_t, timeout: Float = 0.1) -> CGWindowID? {
         guard pid > 0 else { return nil }
         let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.1)
+        AXUIElementSetMessagingTimeout(app, timeout)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success,
               let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }

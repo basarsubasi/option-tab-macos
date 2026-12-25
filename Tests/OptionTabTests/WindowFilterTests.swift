@@ -66,8 +66,8 @@ final class WindowFilterTests {
         let result = WindowFilter.filterOnScreenWindows(from: windows, ownPID: 9999, validPIDs: Set(apps.map(\.pid)))
         #expect(result.map(\.id) == [1, 2, 3])
         #expect(result.map(\.pid) == [2000, 1000, 2000])
-        #expect(WindowEnumerator.focusedID(in: result, frontmostPID: apps.first?.pid) { _ in 3 } == 3)
-        #expect(WindowEnumerator.focusedID(in: result, frontmostPID: apps.first?.pid) { _ in nil } == 1)
+        #expect(WindowEnumerator.focusedID(in: result, frontmostPID: apps.first?.pid, reportedID: 3) == 3)
+        #expect(WindowEnumerator.focusedID(in: result, frontmostPID: apps.first?.pid, reportedID: nil) == 1)
     }
 
     @Test("Unrelated helpers and missing owners stay excluded even with the same window owner name")
@@ -117,6 +117,15 @@ final class WindowFilterTests {
         }
         #expect(updated == 3000)
         #expect(resolver.forget(app) == 3000)
+    }
+
+    @Test("A frozen AX element cannot consume the entire scan budget")
+    func testAXScanBudget() {
+        let budget = AXScanBudget(seconds: 0.15, start: 10)
+        #expect(budget.timeout(at: 10) == 0.05)
+        #expect(budget.timeout(at: 10.14) == 0.01)
+        #expect(budget.timeout(at: 10.15) == nil)
+        #expect(budget.timeout(at: 11) == nil)
     }
 
     // MARK: - filterOnScreenWindows tests

@@ -13,9 +13,13 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
     private var showCount = 0
     private var visible: [WindowItem] = []
     private var index = 0
+    private var time: TimeInterval = 0
+    private var activePID: pid_t?
+    private var focusChangedDuringScan = false
 
     private func makeSwitcher() -> WindowSwitcher {
-        WindowSwitcher(panel: self, tracker: tracker, enumerator: self) { window in
+        WindowSwitcher(panel: self, tracker: tracker, enumerator: self,
+                       now: { self.time }, currentPID: { self.activePID }) { window in
             self.activated.append(window.id)
         }
     }
@@ -26,8 +30,10 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
     }
 
     func enumerate(frontmostPID: pid_t?, completion: @escaping @MainActor (WindowScan) -> Void) {
-        scans.append { windows, focusedID in
-            completion(WindowScan(windows: windows, focusedID: focusedID))
+        activePID = frontmostPID
+        scans.append { [weak self] windows, focusedID in
+            completion(WindowScan(windows: windows, focusedID: focusedID,
+                                  focusChanged: self?.focusChangedDuringScan ?? false))
         }
     }
 
@@ -62,7 +68,7 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
         let resolver = ApplicationPIDResolver<String>()
         let pid = resolver.resolve("Discord", reportedPID: -1, candidates: [33318]) { _ in "Discord" }
         let windows = [window(1, pid: 33318), window(2), window(3, pid: 300), window(4, pid: 33318)]
-        let focus = WindowEnumerator.focusedID(in: windows, frontmostPID: pid) { _ in nil }
+        let focus = WindowEnumerator.focusedID(in: windows, frontmostPID: pid, reportedID: nil)
         let switcher = makeSwitcher()
         tracker.updateFocus(windowID: 3, pid: 300)
         tracker.updateFocus(windowID: 2, pid: 100)
@@ -85,6 +91,72 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
         scans[0]([window(1), window(2, pid: 200)], nil)
         #expect(activated.isEmpty)
         #expect(showCount == 0)
+    }
+
+    @Test("Moving to a different window in the same app invalidates a released scan")
+    func focusChangedAfterRelease() {
+        let switcher = makeSwitcher()
+        tracker.updateFocus(windowID: 1, pid: 100)
+        switcher.begin(mode: .allApps, frontmostPID: 100)
+        switcher.confirm()
+        tracker.updateFocus(windowID: 3, pid: 100)
+        scans[0]([window(1), window(2), window(3)], 1)
+        #expect(activated.isEmpty)
+        #expect(showCount == 0)
+        #expect(tracker.sortedWindows().isEmpty)
+    }
+
+    @Test("A changed AX focus snapshot cancels the release even if the app posts no notifications")
+    func silentWindowChange() {
+        let switcher = makeSwitcher()
+        switcher.begin(mode: .currentApp, frontmostPID: 100)
+        switcher.confirm()
+        focusChangedDuringScan = true
+        scans[0]([window(1), window(2)], 2)
+        #expect(activated.isEmpty)
+        #expect(showCount == 0)
+    }
+
+    @Test("Switching apps invalidates a quick tap even without an AX focus notification")
+    func appChangedAfterRelease() {
+        let switcher = makeSwitcher()
+        switcher.begin(mode: .currentApp, frontmostPID: 100)
+        switcher.confirm()
+        activePID = 200
+        scans[0]([window(1), window(2)], 1)
+        #expect(activated.isEmpty)
+        #expect(showCount == 0)
+    }
+
+    @Test("A slow scan expires after release and the next shortcut still works")
+    func delayedScan() {
+        let switcher = makeSwitcher()
+        switcher.begin(mode: .allApps, frontmostPID: 100)
+        switcher.confirm()
+        time += 1
+        switcher.confirm()
+        scans[0]([window(1), window(2)], 1)
+        #expect(activated.isEmpty)
+        #expect(showCount == 0)
+        #expect(tracker.sortedWindows().isEmpty)
+
+        switcher.begin(mode: .allApps, frontmostPID: 100)
+        time += 1 // Time holding the keys does not count against the release deadline.
+        switcher.confirm()
+        time += 0.05
+        scans[1]([window(1), window(2)], 1)
+        #expect(activated == [2])
+    }
+
+    @Test("Duplicate focus notifications for the current window do not cancel a quick switch")
+    func duplicateFocus() {
+        let switcher = makeSwitcher()
+        tracker.updateFocus(windowID: 1, pid: 100)
+        switcher.begin(mode: .allApps, frontmostPID: 100)
+        switcher.confirm()
+        tracker.updateFocus(windowID: 1, pid: 100)
+        scans[0]([window(1), window(2)], 1)
+        #expect(activated == [2])
     }
 
     @Test("Holding the shortcut shows the queued selection and release uses the latest highlight")

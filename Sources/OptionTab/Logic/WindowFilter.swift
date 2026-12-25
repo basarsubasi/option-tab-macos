@@ -20,7 +20,9 @@ struct WindowFilter {
         ownPID: pid_t = WindowFilter.ownPID,
         validPIDs: Set<pid_t>? = nil
     ) -> [WindowItem] {
-        windowList.compactMap { dict -> WindowItem? in
+        let titleBudget = AXScanBudget(seconds: 0.10)
+        let canReadTitles = isAccessibilityGranted
+        return windowList.compactMap { dict -> WindowItem? in
             guard let layer = dict[kCGWindowLayer as String] as? Int, layer == 0 else { return nil }
             guard let windowID = dict[kCGWindowNumber as String] as? CGWindowID else { return nil }
             guard let pid = dict[kCGWindowOwnerPID as String] as? pid_t else { return nil }
@@ -47,16 +49,16 @@ struct WindowFilter {
                     height: boundsDict["Height"] ?? 0
                 )
             }
-            
-            if title.isEmpty && bounds.width > 0 {
-                title = WindowFilter.fetchAXTitle(for: pid, windowID: windowID, matching: bounds)
-            }
 
             // Exclude tiny windows (often transparent overlays or tooltips)
             if bounds.width <= 50 || bounds.height <= 50 { return nil }
 
             // Exclude windows with 0 alpha if present in dictionary
             if let alpha = dict[kCGWindowAlpha as String] as? CGFloat, alpha <= 0.0 { return nil }
+
+            if title.isEmpty && canReadTitles {
+                title = fetchAXTitle(for: pid, windowID: windowID, matching: bounds, budget: titleBudget)
+            }
 
             let appIcon = NSRunningApplication(processIdentifier: pid)?.icon
 
@@ -114,14 +116,18 @@ struct WindowFilter {
     /// Fetches the window title using Accessibility API.
     /// Uses CGWindowID for perfect matching, with bounds as a fallback.
     /// This bypasses the need for Screen Recording permissions which restrict CGWindowList names.
-    private static func fetchAXTitle(for pid: pid_t, windowID: CGWindowID, matching bounds: CGRect) -> String {
+    private static func fetchAXTitle(
+        for pid: pid_t, windowID: CGWindowID, matching bounds: CGRect, budget: AXScanBudget
+    ) -> String {
         let appElement = AXUIElementCreateApplication(pid)
+        guard budget.prepare(appElement) else { return "" }
         var windowsValue: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsValue)
         guard result == .success, let axWindows = windowsValue as? [AXUIElement] else { return "" }
 
         // 1. Try robust matching by CGWindowID
         for axWindow in axWindows {
+            guard budget.prepare(axWindow) else { return "" }
             var axID: CGWindowID = 0
             if _AXUIElementGetWindow(axWindow, &axID) == .success, axID == windowID {
                 var titleValue: CFTypeRef?
@@ -133,6 +139,7 @@ struct WindowFilter {
 
         // 2. Fallback to bounds matching
         for axWindow in axWindows {
+            guard budget.prepare(axWindow) else { return "" }
             var positionValue: CFTypeRef?
             var sizeValue: CFTypeRef?
             

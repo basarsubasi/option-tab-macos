@@ -14,8 +14,13 @@ final class MRUTracker: Sendable {
         var windows: [WindowItem] = []
         var focus: [CGWindowID: Focus] = [:]
         var latestTime: TimeInterval = 0
+        var focusRevision: UInt64 = 0
 
         mutating func recordFocus(_ id: CGWindowID, pid: pid_t?) {
+            // Duplicate AX and workspace notifications for one window are common.
+            if focus[id]?.time != latestTime || focus[id]?.pid != pid {
+                focusRevision &+= 1
+            }
             // Keep a strict order even for two events in the same clock tick.
             latestTime = max(ProcessInfo.processInfo.systemUptime, latestTime.nextUp)
             focus[id] = Focus(pid: pid, time: latestTime)
@@ -34,6 +39,10 @@ final class MRUTracker: Sendable {
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var focusRevision: UInt64 {
+        state.withLock { $0.focusRevision }
+    }
 
     func updateFocus(windowID: CGWindowID, pid: pid_t? = nil) {
         state.withLock { state in
