@@ -8,8 +8,9 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.optiontab.enumerator", qos: .userInitiated)
 
     /// Enumerate all accessible windows and deliver the result on the main queue.
-    func enumerate(frontmostPID: pid_t?, completion: @escaping @MainActor ([WindowItem], CGWindowID?) -> Void) {
+    func enumerate(frontmostPID: pid_t?, completion: @escaping @MainActor (WindowScan) -> Void) {
         queue.async {
+            let owners = Self.allWindowOwners()
             let onScreen = self.enumerateOnScreen()
             // Some apps don't post AX focus changes. Check the actual window
             // when switching and fall back to the app's frontmost visible window.
@@ -29,14 +30,28 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
             )
             let filtered = WindowFilter.filterForCurrentSpace(windows: merged)
             DispatchQueue.main.async {
-                completion(filtered, focusedID)
+                completion(WindowScan(windows: filtered, focusedID: focusedID, allWindowOwners: owners))
             }
         }
     }
 
+    /// Off-screen owners establish liveness only. Keep the separate on-screen
+    /// query for front-to-back order, which optionAll does not preserve.
+    static func allWindowOwners() -> [CGWindowID: pid_t]? {
+        guard let list = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]],
+              !list.isEmpty else { return nil }
+        var owners: [CGWindowID: pid_t] = [:]
+        for entry in list {
+            guard let id = entry[kCGWindowNumber as String] as? CGWindowID,
+                  let pid = entry[kCGWindowOwnerPID as String] as? pid_t else { return nil }
+            owners[id] = pid
+        }
+        return owners
+    }
+
     /// Enumerate on-screen windows using CGWindowListCopyWindowInfo.
     private func enumerateOnScreen() -> [WindowItem] {
-        let options: CGWindowListOption = [.excludeDesktopElements, .optionOnScreenAboveWindow, .optionOnScreenBelowWindow, .optionOnScreenOnly, .optionIncludingWindow,]
+        let options: CGWindowListOption = [.excludeDesktopElements, .optionOnScreenOnly]
         guard let windowList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
             return []
         }

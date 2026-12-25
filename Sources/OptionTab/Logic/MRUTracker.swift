@@ -85,6 +85,7 @@ final class MRUTracker: Sendable {
     func reconcile(
         _ liveWindows: [WindowItem],
         focusedWindowID: CGWindowID?,
+        allWindowOwners: [CGWindowID: pid_t]? = nil,
         scanStartedAt: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> [WindowItem] {
         state.withLock { state in
@@ -92,7 +93,10 @@ final class MRUTracker: Sendable {
             state.focus = state.focus.filter { id, event in
                 // A window can gain focus after the scan has already passed it.
                 if event.time > scanStartedAt { return true }
-                guard let pid = owners[id] else { return false }
+                // Missing from this Space or a failed AX query does not mean closed.
+                guard let pid = owners[id] ?? allWindowOwners?[id] else {
+                    return allWindowOwners == nil
+                }
                 return event.pid == nil || event.pid == pid
             }
             state.windows = liveWindows

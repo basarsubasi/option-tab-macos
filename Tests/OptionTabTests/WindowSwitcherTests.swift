@@ -25,8 +25,10 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
                    isMinimized: false, appIcon: nil, lastFocusTime: 0)
     }
 
-    func enumerate(frontmostPID: pid_t?, completion: @escaping @MainActor ([WindowItem], CGWindowID?) -> Void) {
-        scans.append(completion)
+    func enumerate(frontmostPID: pid_t?, completion: @escaping @MainActor (WindowScan) -> Void) {
+        scans.append { windows, focusedID in
+            completion(WindowScan(windows: windows, focusedID: focusedID))
+        }
     }
 
     var selectedWindow: WindowItem? { visible.isEmpty ? nil : visible[index] }

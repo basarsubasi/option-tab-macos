@@ -10,8 +10,15 @@ protocol SwitcherPresenting: AnyObject {
     func hide()
 }
 
+struct WindowScan: Sendable {
+    let windows: [WindowItem]
+    let focusedID: CGWindowID?
+    // nil when the system could not provide a complete inventory.
+    var allWindowOwners: [CGWindowID: pid_t]? = nil
+}
+
 protocol WindowEnumerating {
-    @MainActor func enumerate(frontmostPID: pid_t?, completion: @escaping @MainActor ([WindowItem], CGWindowID?) -> Void)
+    @MainActor func enumerate(frontmostPID: pid_t?, completion: @escaping @MainActor (WindowScan) -> Void)
 }
 
 /// Coordinates one press/hold/release sequence with the asynchronous window scan.
@@ -42,13 +49,14 @@ final class WindowSwitcher {
         let request = Request()
         pending = request
         let scanStartedAt = ProcessInfo.processInfo.systemUptime
-        enumerator.enumerate(frontmostPID: frontmostPID) { [weak self] liveWindows, focusedID in
+        enumerator.enumerate(frontmostPID: frontmostPID) { [weak self] scan in
             // Escape or a new shortcut invalidates the old scan, including its MRU update.
             guard let self, self.pending === request else { return }
             self.pending = nil
 
             // Reconcile all apps before filtering to preserve the other apps' history.
-            var windows = self.tracker.reconcile(liveWindows, focusedWindowID: focusedID,
+            var windows = self.tracker.reconcile(scan.windows, focusedWindowID: scan.focusedID,
+                                                 allWindowOwners: scan.allWindowOwners,
                                                  scanStartedAt: scanStartedAt)
             if mode == .currentApp, let frontmostPID {
                 windows = windows.filter { $0.pid == frontmostPID }

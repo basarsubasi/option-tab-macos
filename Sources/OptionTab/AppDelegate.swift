@@ -31,7 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 guard let self = self else { return }
                 guard WindowActivator.close(window) else { return }
-                self.mruTracker.removeWindow(windowID: window.id)
+                // A save dialog can still cancel the close. The next scan checks liveness.
                 self.switcherPanel.removeWindow(withId: window.id)
             }
         }

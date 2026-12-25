@@ -171,10 +171,37 @@ final class MRUTrackerTests {
         tracker.updateFocus(windowID: 2, pid: 1000)
         tracker.updateFocus(windowID: 3, pid: 1000)
         let reused = makeWindow(id: 3, pid: 2000)
-        let sorted = tracker.reconcile([live[0], live[3], reused], focusedWindowID: 1)
+        let sorted = tracker.reconcile([live[0], live[3], reused], focusedWindowID: 1,
+                                       allWindowOwners: [1: 1000, 3: 2000, 4: 1000])
         #expect(sorted.map(\.id) == [1, 4, 3])
         let next = tracker.reconcile([live[0], live[3], live[1]], focusedWindowID: 1)
         #expect(next.map(\.id) == [1, 4, 2])
+    }
+
+    @Test("Other Spaces and hidden apps retain their order without appearing in the panel")
+    func testPartialScansPreserveHistory() {
+        let tracker = MRUTracker()
+        let original = [1, 2, 3].map { makeWindow(id: $0) }
+        let other = makeWindow(id: 4, pid: 2000)
+        let owners: [CGWindowID: pid_t] = [1: 1000, 2: 1000, 3: 1000, 4: 2000]
+        tracker.updateFocus(windowID: 3, pid: 1000)
+        let initial = tracker.reconcile(original, focusedWindowID: 1, allWindowOwners: owners)
+        #expect(initial.map(\.id) == [1, 3, 2])
+        let away = tracker.reconcile([other], focusedWindowID: 4, allWindowOwners: owners)
+        #expect(away.map(\.id) == [4])
+        let back = tracker.reconcile(original, focusedWindowID: 1, allWindowOwners: owners)
+        #expect(back.map(\.id) == [1, 3, 2])
+    }
+
+    @Test("A failed inventory cannot erase history, but a new off-screen owner invalidates it")
+    func testUnavailableInventoryAndOffscreenReuse() {
+        let tracker = MRUTracker()
+        let live = [1, 2, 3].map { makeWindow(id: $0) }
+        tracker.updateFocus(windowID: 3, pid: 1000)
+        _ = tracker.reconcile([], focusedWindowID: nil)
+        #expect(tracker.reconcile(live, focusedWindowID: 1).map(\.id) == [1, 3, 2])
+        _ = tracker.reconcile([], focusedWindowID: nil, allWindowOwners: [1: 1000, 2: 1000, 3: 2000])
+        #expect(tracker.reconcile(live, focusedWindowID: 1).map(\.id) == [1, 2, 3])
     }
 
     @Test("Focus changes during a scan take precedence over its older snapshot")
@@ -188,7 +215,8 @@ final class MRUTrackerTests {
 
         let secondStart = ProcessInfo.processInfo.systemUptime
         tracker.updateFocus(windowID: 4, pid: 1000)
-        _ = tracker.reconcile(live, focusedWindowID: 3, scanStartedAt: secondStart)
+        _ = tracker.reconcile(live, focusedWindowID: 3, allWindowOwners: [1: 1000, 2: 1000, 3: 1000],
+                              scanStartedAt: secondStart)
         let next = tracker.reconcile(live + [makeWindow(id: 4)], focusedWindowID: nil)
         #expect(next.map(\.id) == [4, 3, 1, 2])
     }
