@@ -1,78 +1,109 @@
-import Foundation
 import CoreGraphics
+import Foundation
+import os
 
-/// Tracks windows in most-recently-used order.
-/// The currently focused window is always position 0; the switcher starts selection at position 1.
-/// Thread-safe via concurrent GCD queue with barrier writes.
-final class MRUTracker: @unchecked Sendable {
-    private var windows: [WindowItem] = []
-    private let queue = DispatchQueue(label: "com.optiontab.mrutracker", attributes: .concurrent)
+/// Focus notifications can arrive before a window is enumerated. Keep their
+/// timestamps separately from the latest window metadata, under the same lock.
+final class MRUTracker: Sendable {
+    private struct Focus: Sendable {
+        let pid: pid_t?
+        let time: TimeInterval
+    }
 
-    /// Record that a window gained focus, updating its timestamp and re-sorting.
-    func updateFocus(windowID: CGWindowID) {
-        queue.async(flags: .barrier) { [windows] in
-            var ws = windows
-            if let index = ws.firstIndex(where: { $0.id == windowID }) {
-                ws[index].lastFocusTime = ProcessInfo.processInfo.systemUptime
-            }
-            ws.sort { $0.lastFocusTime > $1.lastFocusTime }
-            self.windows = ws
+    private struct State: Sendable {
+        var windows: [WindowItem] = []
+        var focus: [CGWindowID: Focus] = [:]
+        var latestTime: TimeInterval = 0
+
+        mutating func recordFocus(_ id: CGWindowID, pid: pid_t?) {
+            // Keep a strict order even for two events in the same clock tick.
+            latestTime = max(ProcessInfo.processInfo.systemUptime, latestTime.nextUp)
+            focus[id] = Focus(pid: pid, time: latestTime)
+        }
+
+        func orderedWindows() -> [WindowItem] {
+            // Swift's stable sort retains front-to-back order for unfocused windows.
+            windows.map { window in
+                var item = window
+                if let event = focus[item.id], event.pid == nil || event.pid == item.pid {
+                    item.lastFocusTime = max(item.lastFocusTime, event.time)
+                }
+                return item
+            }.sorted { $0.lastFocusTime > $1.lastFocusTime }
         }
     }
 
-    /// Record focus for a window that may not yet be tracked (e.g., newly appeared).
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func updateFocus(windowID: CGWindowID, pid: pid_t? = nil) {
+        state.withLock { state in
+            let owner = pid ?? state.windows.first { $0.id == windowID }?.pid
+            state.recordFocus(windowID, pid: owner)
+        }
+    }
+
     func updateFocus(window: WindowItem) {
-        queue.async(flags: .barrier) { [windows] in
-            var ws = windows
-            var updated = window
-            updated.lastFocusTime = ProcessInfo.processInfo.systemUptime
-            if let index = ws.firstIndex(where: { $0.id == window.id }) {
-                ws[index] = updated
-            } else {
-                ws.append(updated)
-            }
-            ws.sort { $0.lastFocusTime > $1.lastFocusTime }
-            self.windows = ws
+        state.withLock { state in
+            state.windows.removeAll { $0.id == window.id }
+            state.windows.append(window)
+            state.latestTime = max(state.latestTime, window.lastFocusTime)
+            state.recordFocus(window.id, pid: window.pid)
         }
     }
 
-    /// Add a window to the tracker (e.g., from enumeration results).
     func addWindow(_ window: WindowItem) {
-        queue.async(flags: .barrier) { [windows] in
-            var ws = windows
-            if ws.firstIndex(where: { $0.id == window.id }) == nil {
-                ws.append(window)
-            }
-            self.windows = ws
+        state.withLock { state in
+            guard !state.windows.contains(where: { $0.id == window.id }) else { return }
+            state.windows.append(window)
+            state.latestTime = max(state.latestTime, window.lastFocusTime)
         }
     }
 
-    /// Remove a window from tracking (e.g., window closed, app quit).
     func removeWindow(windowID: CGWindowID) {
-        queue.async(flags: .barrier) { [windows] in
-            self.windows = windows.filter { $0.id != windowID }
+        state.withLock { state in
+            state.windows.removeAll { $0.id == windowID }
+            state.focus.removeValue(forKey: windowID)
         }
     }
 
-    /// Remove all windows for a given app (e.g., app quit).
     func removeWindows(for pid: pid_t) {
-        queue.async(flags: .barrier) { [windows] in
-            self.windows = windows.filter { $0.pid != pid }
+        state.withLock { state in
+            state.windows.removeAll { $0.pid == pid }
+            state.focus = state.focus.filter { $0.value.pid != pid }
         }
     }
 
-    /// Replace all tracked windows with a new set (e.g., from full enumeration).
+    /// Reset the tracker from an explicit set of timestamped windows.
     func replaceAll(_ newWindows: [WindowItem]) {
-        queue.async(flags: .barrier) {
-            self.windows = newWindows.sorted { $0.lastFocusTime > $1.lastFocusTime }
+        state.withLock { state in
+            state = State(windows: newWindows, latestTime: newWindows.map(\.lastFocusTime).max() ?? 0)
         }
     }
 
-    /// Returns windows sorted by MRU order (most recent first).
-    /// The switcher starts from index 1 (second-most-recent).
-    func sortedWindows() -> [WindowItem] {
-        queue.sync {
-            windows.sorted { $0.lastFocusTime > $1.lastFocusTime }
+    /// Refresh titles, icons and minimized state without resetting focus history.
+    /// The panel starts at index 1, so the current window belongs at index 0.
+    func reconcile(
+        _ liveWindows: [WindowItem],
+        focusedWindowID: CGWindowID?,
+        scanStartedAt: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> [WindowItem] {
+        state.withLock { state in
+            let owners = Dictionary(liveWindows.map { ($0.id, $0.pid) }, uniquingKeysWith: { first, _ in first })
+            state.focus = state.focus.filter { id, event in
+                // A window can gain focus after the scan has already passed it.
+                if event.time > scanStartedAt { return true }
+                guard let pid = owners[id] else { return false }
+                return event.pid == nil || event.pid == pid
+            }
+            state.windows = liveWindows
+            if state.latestTime <= scanStartedAt, let id = focusedWindowID, let pid = owners[id] {
+                state.recordFocus(id, pid: pid)
+            }
+            return state.orderedWindows()
         }
+    }
+
+    func sortedWindows() -> [WindowItem] {
+        state.withLock { $0.orderedWindows() }
     }
 }

@@ -5,16 +5,15 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuBarController: MenuBarController?
     private var hotkeyManager: HotkeyManager?
-    private var mruTracker: MRUTracker?
+    private let mruTracker = MRUTracker()
     private var switcherPanel: SwitcherPanel?
     private let windowEnumerator = WindowEnumerator()
     private var accessibilityTimer: Timer?
-    private var focusTrackerRef: FocusTracker?
+    private lazy var focusTracker = FocusTracker(tracker: mruTracker)
 
     // State to handle fast hotkey presses during enumeration
     private var isEnumerating = false
     private var pendingCycleSteps = 0
-    private var currentMode: HotkeyManager.SwitcherMode = .allApps
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSLog("[OptionTab] App launched")
@@ -33,9 +32,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // Initialize core components
-        let tracker = MRUTracker()
-        mruTracker = tracker
-
         let panel = SwitcherPanel()
         switcherPanel = panel
         
@@ -45,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // 1. Physically close the window via Accessibility
                 WindowActivator.close(window)
                 // 2. Remove it from the MRU queue so it doesn't reappear
-                self.mruTracker?.removeWindow(windowID: window.id)
+                self.mruTracker.removeWindow(windowID: window.id)
                 // 3. Remove it from the UI immediately
                 self.switcherPanel?.removeWindow(withId: window.id)
             }
@@ -69,8 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 self?.isEnumerating = true
                 self?.pendingCycleSteps = 0
-                self?.currentMode = mode
-                self?.showSwitcher()
+                self?.showSwitcher(mode: mode)
             }
         }
         hotkey.onCycle = { [weak self] forward in
@@ -99,11 +94,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        // Start focus tracking — hold a reference so it stays alive
-        let focusTracker = FocusTracker(tracker: tracker)
-        focusTracker.start()
-        focusTrackerRef = focusTracker
-
         // Start menu bar
         menuBar.setup(hotkeyManager: hotkey)
 
@@ -114,15 +104,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         accessibilityTimer?.invalidate()
         hotkeyManager?.stop()
+        focusTracker.stop()
     }
 
     /// Prompt for Accessibility and keep checking every second until granted.
-    /// CGEvent tap creation requires Accessibility to already be granted.
+    /// Both the event tap and focus observers require Accessibility permission.
     private func startAccessibilityPolling() {
         let alreadyTrusted = AccessibilityHelper.checkPermission(prompt: true)
         NSLog("[OptionTab] Accessibility trusted: %@", alreadyTrusted ? "YES" : "NO")
 
         if alreadyTrusted {
+            focusTracker.start()
             hotkeyManager?.start()
             NSLog("[OptionTab] Hotkey manager started immediately")
             return
@@ -134,6 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if AccessibilityHelper.isAccessibilityGranted {
                     self?.accessibilityTimer?.invalidate()
                     self?.accessibilityTimer = nil
+                    self?.focusTracker.start()
                     self?.hotkeyManager?.start()
                     NSLog("[OptionTab] Accessibility granted — hotkey manager started")
                 }
@@ -141,28 +134,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func showSwitcher() {
-        // Enumerate live windows first, then sort by MRU order
-        windowEnumerator.enumerate { [weak self] liveWindows in
+    private func showSwitcher(mode: HotkeyManager.SwitcherMode) {
+        let scanStartedAt = ProcessInfo.processInfo.systemUptime
+        let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        windowEnumerator.enumerate(frontmostPID: frontmostPID) { [weak self] liveWindows, focusedID in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.isEnumerating = false
 
-                let mruOrder = self.mruTracker?.sortedWindows() ?? []
-
-                // Sort live windows by MRU: windows seen in tracker come first (by their tracked order),
-                // new windows (not yet tracked) are appended at the end.
-                let mruIDs = mruOrder.map(\.id)
-                var sorted = liveWindows.sorted { a, b in
-                    let ai = mruIDs.firstIndex(of: a.id) ?? Int.max
-                    let bi = mruIDs.firstIndex(of: b.id) ?? Int.max
-                    // Important: if both are Int.max (unknown to MRU tracker), keep their original Z-order (front-to-back)
-                    if ai == Int.max && bi == Int.max { return false }
-                    return ai < bi
-                }
-
-                if self.currentMode == .currentApp, let frontmostAppPID = NSWorkspace.shared.frontmostApplication?.processIdentifier {
-                    sorted = sorted.filter { $0.pid == frontmostAppPID }
+                // Always reconcile the full snapshot so current-app switching
+                // doesn't discard the focus history of other applications.
+                var sorted = self.mruTracker.reconcile(liveWindows, focusedWindowID: focusedID,
+                                                       scanStartedAt: scanStartedAt)
+                if mode == .currentApp, let frontmostPID {
+                    sorted = sorted.filter { $0.pid == frontmostPID }
                 }
 
                 self.switcherPanel?.show(with: sorted)

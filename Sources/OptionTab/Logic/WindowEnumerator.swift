@@ -2,15 +2,24 @@
 @preconcurrency import ApplicationServices
 import CoreGraphics
 
-/// Enumerates accessible windows on a concurrent background queue,
+/// Enumerates accessible windows on a background queue,
 /// delivering results to the main queue.
 final class WindowEnumerator: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.optiontab.enumerator", qos: .userInitiated)
 
     /// Enumerate all accessible windows and deliver the result on the main queue.
-    func enumerate(completion: @escaping @Sendable ([WindowItem]) -> Void) {
+    func enumerate(frontmostPID: pid_t?, completion: @escaping @Sendable ([WindowItem], CGWindowID?) -> Void) {
         queue.async {
             let onScreen = self.enumerateOnScreen()
+            // Some apps don't post AX focus changes. Check the actual window
+            // when switching and fall back to the app's frontmost visible window.
+            let focusedID = frontmostPID.flatMap { pid -> CGWindowID? in
+                if let id = FocusTracker.focusedWindowID(for: pid),
+                   onScreen.contains(where: { $0.pid == pid && $0.id == id }) {
+                    return id
+                }
+                return onScreen.first { $0.pid == pid }?.id
+            }
             let minimized = AccessibilityHelper.isAccessibilityGranted
                 ? self.enumerateMinimized()
                 : []
@@ -20,7 +29,7 @@ final class WindowEnumerator: @unchecked Sendable {
             )
             let filtered = WindowFilter.filterForCurrentSpace(windows: merged)
             DispatchQueue.main.async {
-                completion(filtered)
+                completion(filtered, focusedID)
             }
         }
     }
@@ -108,9 +117,9 @@ final class WindowEnumerator: @unchecked Sendable {
                     }
                 }
 
-                // For minimized windows, create a synthetic ID from PID + hash
-                // (they're not in CGWindowList, so we need a stable identifier)
-                let windowID = CGWindowID(truncatingIfNeeded: hashAXElement(axWindow))
+                // Preserve the same identity across minimize/restore when AX exposes it.
+                let windowID = FocusTracker.windowID(of: axWindow)
+                    ?? CGWindowID(truncatingIfNeeded: CFHash(axWindow))
 
                 let appIcon = NSRunningApplication(processIdentifier: pid)?.icon
 
@@ -129,10 +138,5 @@ final class WindowEnumerator: @unchecked Sendable {
         }
 
         return minimizedWindows
-    }
-
-    /// Produce a stable hash for an AXUIElement to use as a synthetic CGWindowID.
-    private func hashAXElement(_ element: AXUIElement) -> CFHashCode {
-        CFHash(element as CFTypeRef)
     }
 }
