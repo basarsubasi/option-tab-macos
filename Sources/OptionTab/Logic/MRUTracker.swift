@@ -40,8 +40,19 @@ final class MRUTracker: Sendable {
 
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    var focusRevision: UInt64 {
-        state.withLock { $0.focusRevision }
+    struct FocusSnapshot: Sendable {
+        let revision: UInt64
+        let window: WindowIdentity?
+    }
+
+    var focusSnapshot: FocusSnapshot {
+        state.withLock { state in
+            let latest = state.focus.first { $0.value.time == state.latestTime }
+            let window = latest.flatMap { id, event in
+                event.pid.map { WindowIdentity(pid: $0, id: id) }
+            }
+            return FocusSnapshot(revision: state.focusRevision, window: window)
+        }
     }
 
     func updateFocus(windowID: CGWindowID, pid: pid_t? = nil) {

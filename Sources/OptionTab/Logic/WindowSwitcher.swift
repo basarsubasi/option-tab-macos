@@ -31,6 +31,15 @@ final class WindowSwitcher {
         var confirmedAt: TimeInterval?
     }
 
+    private struct Activation {
+        let target: WindowIdentity
+        let revision: UInt64
+        let time: TimeInterval
+    }
+
+    // Only the immediately following shortcut may consume a delayed focus event.
+    private var lastActivation: Activation?
+
     // A quick tap must not steal focus long after the user has moved on.
     private static let maxReleaseDelay: TimeInterval = 0.35
     private let now: @MainActor () -> TimeInterval
@@ -57,7 +66,9 @@ final class WindowSwitcher {
     func begin(mode: HotkeyManager.SwitcherMode, frontmostPID: pid_t?) {
         let request = Request()
         pending = request
-        let focusRevision = tracker.focusRevision
+        let start = tracker.focusSnapshot
+        let previous = lastActivation
+        lastActivation = nil
         let scanStartedAt = ProcessInfo.processInfo.systemUptime
         enumerator.enumerate(frontmostPID: frontmostPID) { [weak self] scan in
             // Escape or a new shortcut invalidates the old scan, including its MRU update.
@@ -65,9 +76,9 @@ final class WindowSwitcher {
             self.pending = nil
 
             if let released = request.confirmedAt {
-                guard !scan.focusChanged, self.now() - released <= Self.maxReleaseDelay,
-                      self.currentPID() == frontmostPID,
-                      self.tracker.focusRevision == focusRevision else { return }
+                guard self.now() - released <= Self.maxReleaseDelay,
+                      self.focusIsCurrent(scan, mode: mode, frontmostPID: frontmostPID,
+                                          start: start, previous: previous) else { return }
             }
 
             // Reconcile all apps before filtering to preserve the other apps' history.
@@ -84,11 +95,41 @@ final class WindowSwitcher {
             let index = ((request.position % count) + count) % count
             if request.confirmedAt != nil {
                 // The modifier was released before the scan finished. Skip the panel entirely.
-                self.activate(windows[index])
+                self.activateWindow(windows[index])
             } else {
                 self.panel.show(with: windows, selectedIndex: index)
             }
         }
+    }
+
+    private func activateWindow(_ window: WindowItem) {
+        if window.hasNativeWindowID {
+            lastActivation = Activation(target: window.identity, revision: tracker.focusSnapshot.revision, time: now())
+        }
+        activate(window)
+    }
+
+    private func focusIsCurrent(
+        _ scan: WindowScan, mode: HotkeyManager.SwitcherMode, frontmostPID: pid_t?,
+        start: MRUTracker.FocusSnapshot, previous: Activation?
+    ) -> Bool {
+        let pid = currentPID()
+        let current = tracker.focusSnapshot
+        if pid == frontmostPID, current.revision == start.revision, !scan.focusChanged { return true }
+
+        // A rapid second tap can race the first tap's workspace or AX notification.
+        // A different app, sibling window or intervening focus change still cancels it.
+        guard let previous, now() - previous.time <= Self.maxReleaseDelay,
+              previous.revision == start.revision, pid == previous.target.pid,
+              mode == .allApps || pid == frontmostPID,
+              scan.windows.contains(where: { $0.identity == previous.target && $0.hasNativeWindowID })
+        else { return false }
+
+        let observed = current.revision == start.revision &+ 1 && current.window == previous.target
+        guard observed || current.revision == start.revision else { return false }
+        let scanned = scan.focusedID == previous.target.id
+        if scan.focusChanged { return scanned }
+        return observed || scanned
     }
 
     func cycle(forward: Bool) {
@@ -111,11 +152,12 @@ final class WindowSwitcher {
 
     func select(_ window: WindowItem?) {
         cancel()
-        if let window { activate(window) }
+        if let window { activateWindow(window) }
     }
 
     func cancel() {
         pending = nil
+        lastActivation = nil
         panel.hide()
     }
 }

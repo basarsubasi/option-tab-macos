@@ -159,6 +159,74 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
         #expect(activated == [2])
     }
 
+    @Test("The second quick tap accepts the first activation arriving late", arguments: [100, 200] as [pid_t])
+    func lateFirstActivation(otherPID: pid_t) {
+        let switcher = makeSwitcher()
+        let a = window(1)
+        let b = window(2, pid: otherPID)
+        tracker.updateFocus(windowID: a.id, pid: a.pid)
+        switcher.begin(mode: .allApps, frontmostPID: a.pid)
+        switcher.confirm()
+        scans[0]([a, b], a.id)
+
+        time += 0.06
+        switcher.begin(mode: .allApps, frontmostPID: b.pid)
+        switcher.confirm()
+        tracker.updateFocus(windowID: b.id, pid: b.pid)
+        scans[1]([b, a], b.id)
+        #expect(activated == [2, 1])
+        #expect(showCount == 0)
+    }
+
+    @Test("A delayed app change can finish after the second tap began on the old app")
+    func lateAppChange() {
+        let switcher = makeSwitcher()
+        let a = window(1)
+        let b = window(2, pid: 200)
+        switcher.begin(mode: .allApps, frontmostPID: a.pid)
+        switcher.confirm()
+        scans[0]([a, b], a.id)
+        switcher.begin(mode: .allApps, frontmostPID: a.pid)
+        switcher.confirm()
+        activePID = b.pid
+        tracker.updateFocus(windowID: b.id, pid: b.pid)
+        scans[1]([b, a], a.id)
+        #expect(activated == [2, 1])
+    }
+
+    @Test("An AX-only transition to the previous target is expected, an unrelated one is not",
+          arguments: [2, 3] as [CGWindowID])
+    func lateAXTransition(to id: CGWindowID) {
+        let switcher = makeSwitcher()
+        let list = [window(1), window(2), window(3)]
+        switcher.begin(mode: .currentApp, frontmostPID: 100)
+        switcher.confirm()
+        scans[0](list, 1)
+        switcher.begin(mode: .currentApp, frontmostPID: 100)
+        switcher.confirm()
+        focusChangedDuringScan = true
+        scans[1](list, id)
+        #expect(activated == (id == 2 ? [2, 1] : [2]))
+    }
+
+    @Test("An expected activation never excuses a different window, PID or expired notification",
+          arguments: ["sibling", "reused", "expired", "intervening"])
+    func unrelatedFocus(scenario: String) {
+        let switcher = makeSwitcher()
+        let list = [window(1), window(2), window(3)]
+        switcher.begin(mode: .allApps, frontmostPID: 100)
+        switcher.confirm()
+        scans[0](list, 1)
+        if scenario == "expired" { time += 1 }
+        switcher.begin(mode: .allApps, frontmostPID: 100)
+        switcher.confirm()
+        if scenario == "intervening" { tracker.updateFocus(windowID: 3, pid: 100) }
+        let id: CGWindowID = scenario == "sibling" ? 3 : 2
+        tracker.updateFocus(windowID: id, pid: scenario == "reused" ? 200 : 100)
+        scans[1](list, id)
+        #expect(activated == [2])
+    }
+
     @Test("Holding the shortcut shows the queued selection and release uses the latest highlight")
     func releaseAfterScan() {
         let switcher = makeSwitcher()
