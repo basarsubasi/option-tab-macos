@@ -289,12 +289,10 @@ final class SwitcherPanel: NSPanel, SwitcherPresenting {
                 imageView.heightAnchor.constraint(equalToConstant: iconSize),
             ])
 
-            let closeBtn = WindowCloseButton(frame: .zero)
+            let closeBtn = wrapper.closeButton
             closeBtn.target = wrapper
             closeBtn.action = #selector(HoverWrapperView.closeClicked)
-            closeBtn.alphaValue = 0
             wrapper.addSubview(closeBtn)
-            wrapper.closeButton = closeBtn
 
             let centerInset = IconBadgeStyle.inset + IconBadgeStyle.diameter / 2
             NSLayoutConstraint.activate([
@@ -365,8 +363,14 @@ final class SwitcherPanel: NSPanel, SwitcherPresenting {
     }
 }
 
-private class HoverWrapperView: NSView {
-    var closeButton: NSButton!
+final class HoverWrapperView: NSView {
+    // Keep visibility and click handling in sync. During an opacity animation
+    // AppKit hit-tests the final alpha while the button can still be invisible.
+    let closeButton: WindowCloseButton = {
+        let button = WindowCloseButton(frame: .zero)
+        button.isHidden = true
+        return button
+    }()
     var windowItem: WindowItem!
     var onClose: ((WindowItem) -> Void)?
     var onClick: ((WindowItem) -> Void)?
@@ -399,10 +403,7 @@ private class HoverWrapperView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.1
-            closeButton.animator().alphaValue = 1.0
-        }
+        closeButton.isHidden = false
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -410,10 +411,7 @@ private class HoverWrapperView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.1
-            closeButton.animator().alphaValue = 0.0
-        }
+        closeButton.isHidden = true
     }
     
     override func mouseDown(with event: NSEvent) {
