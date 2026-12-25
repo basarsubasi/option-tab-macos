@@ -89,6 +89,11 @@ final class WindowCloseButton: NSButton {
 
     override var alignmentRectInsets: NSEdgeInsets { .init(top: 0, left: 0, bottom: 0, right: 0) }
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard alphaValue > 0 else { return nil }
+        return super.hitTest(point)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let size: CGFloat = 14
         let circle = NSRect(x: bounds.midX - size / 2, y: bounds.midY - size / 2, width: size, height: size)
