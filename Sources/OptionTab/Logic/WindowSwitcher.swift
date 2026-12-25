@@ -19,6 +19,7 @@ struct WindowScan: Sendable {
 }
 
 protocol WindowEnumerating {
+    @MainActor func cancel()
     @MainActor func enumerate(frontmostPID: pid_t?, completion: @escaping @MainActor (WindowScan) -> Void)
 }
 
@@ -45,6 +46,7 @@ final class WindowSwitcher {
     private let now: @MainActor () -> TimeInterval
     private let currentPID: @MainActor () -> pid_t?
     private var pending: Request?
+    private var presentedFocus: (pid: pid_t, revision: UInt64)?
     private let panel: any SwitcherPresenting
     private let tracker: MRUTracker
     private let enumerator: any WindowEnumerating
@@ -64,6 +66,8 @@ final class WindowSwitcher {
     }
 
     func begin(mode: HotkeyManager.SwitcherMode, frontmostPID: pid_t?) {
+        if pending != nil { enumerator.cancel() }
+        presentedFocus = nil
         let request = Request()
         pending = request
         let start = tracker.focusSnapshot
@@ -75,18 +79,17 @@ final class WindowSwitcher {
             guard let self, self.pending === request else { return }
             self.pending = nil
 
-            if let released = request.confirmedAt {
-                guard self.now() - released <= Self.maxReleaseDelay,
-                      self.focusIsCurrent(scan, mode: mode, frontmostPID: frontmostPID,
-                                          start: start, previous: previous) else { return }
-            }
+            if let released = request.confirmedAt, self.now() - released > Self.maxReleaseDelay { return }
+            guard let frontmostPID, frontmostPID > 0,
+                  let activePID = self.currentPID(),
+                  self.focusIsCurrent(scan, mode: mode, frontmostPID: frontmostPID,
+                                      activePID: activePID, start: start, previous: previous) else { return }
 
             // Reconcile all apps before filtering to preserve the other apps' history.
             var windows = self.tracker.reconcile(scan.windows, focusedWindowID: scan.focusedID,
                                                  allWindowOwners: scan.allWindowOwners,
                                                  scanStartedAt: scanStartedAt)
             if mode == .currentApp {
-                guard let frontmostPID, frontmostPID > 0 else { return }
                 windows = windows.filter { $0.pid == frontmostPID }
             }
             guard !windows.isEmpty else { return }
@@ -97,6 +100,7 @@ final class WindowSwitcher {
                 // The modifier was released before the scan finished. Skip the panel entirely.
                 self.activateWindow(windows[index])
             } else {
+                self.presentedFocus = (activePID, self.tracker.focusSnapshot.revision)
                 self.panel.show(with: windows, selectedIndex: index)
             }
         }
@@ -110,12 +114,18 @@ final class WindowSwitcher {
     }
 
     private func focusIsCurrent(
-        _ scan: WindowScan, mode: HotkeyManager.SwitcherMode, frontmostPID: pid_t?,
-        start: MRUTracker.FocusSnapshot, previous: Activation?
+        _ scan: WindowScan, mode: HotkeyManager.SwitcherMode, frontmostPID: pid_t,
+        activePID pid: pid_t, start: MRUTracker.FocusSnapshot, previous: Activation?
     ) -> Bool {
-        let pid = currentPID()
         let current = tracker.focusSnapshot
-        if pid == frontmostPID, current.revision == start.revision, !scan.focusChanged { return true }
+        // Both AX reads can occur after a silent change. Also compare against
+        // the focus already recorded when the shortcut was pressed.
+        if pid == frontmostPID, current.revision == start.revision, !scan.focusChanged {
+            guard let origin = start.window, origin.pid == pid, let id = scan.focusedID,
+                  id != origin.id else { return true }
+            // Synchronize a silent app so the next shortcut starts at the new window.
+            tracker.updateFocus(windowID: id, pid: pid)
+        }
 
         // A rapid second tap can race the first tap's workspace or AX notification.
         // A different app, sibling window or intervening focus change still cancels it.
@@ -146,6 +156,11 @@ final class WindowSwitcher {
         if let pending {
             if pending.confirmedAt == nil { pending.confirmedAt = now() }
         } else {
+            guard let presentedFocus, currentPID() == presentedFocus.pid,
+                  tracker.focusSnapshot.revision == presentedFocus.revision else {
+                cancel()
+                return
+            }
             select(panel.selectedWindow)
         }
     }
@@ -156,6 +171,8 @@ final class WindowSwitcher {
     }
 
     func cancel() {
+        enumerator.cancel()
+        presentedFocus = nil
         pending = nil
         lastActivation = nil
         panel.hide()

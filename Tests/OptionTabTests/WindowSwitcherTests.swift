@@ -37,6 +37,9 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
         }
     }
 
+    private var cancellationCount = 0
+    func cancel() { cancellationCount += 1 }
+
     var selectedWindow: WindowItem? { visible.isEmpty ? nil : visible[index] }
 
     func show(with windows: [WindowItem], selectedIndex: Int) {
@@ -227,6 +230,44 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
         #expect(activated == [2])
     }
 
+    @Test("Two later snapshots cannot reverse a silent window change before the scan began")
+    func queuedSilentChange() {
+        let switcher = makeSwitcher()
+        tracker.updateFocus(windowID: 1, pid: 100)
+        switcher.begin(mode: .currentApp, frontmostPID: 100)
+        switcher.confirm()
+        time += 0.14
+        scans[0]([window(2), window(1)], 2)
+        #expect(activated.isEmpty)
+        switcher.begin(mode: .currentApp, frontmostPID: 100)
+        switcher.confirm()
+        scans[1]([window(2), window(1)], 2)
+        #expect(activated == [1])
+    }
+
+    @Test("A held shortcut cannot revive the old app when focus changes before or after presentation",
+          arguments: [true, false])
+    func appChangeWhileHeld(beforeScan: Bool) {
+        let switcher = makeSwitcher()
+        switcher.begin(mode: .currentApp, frontmostPID: 100)
+        if beforeScan { activePID = 200 }
+        scans[0]([window(1), window(2)], 1)
+        activePID = 200
+        switcher.confirm()
+        #expect(activated.isEmpty)
+        #expect(showCount == (beforeScan ? 0 : 1))
+        #expect(visible.isEmpty)
+    }
+
+    @Test("An unknown frontmost app cannot authorize an automatic switch")
+    func unknownFrontmostApp() {
+        let switcher = makeSwitcher()
+        switcher.begin(mode: .allApps, frontmostPID: nil)
+        switcher.confirm()
+        scans[0]([window(1), window(2, pid: 200)], nil)
+        #expect(activated.isEmpty)
+    }
+
     @Test("Holding the shortcut shows the queued selection and release uses the latest highlight")
     func releaseAfterScan() {
         let switcher = makeSwitcher()
@@ -259,6 +300,7 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
         let switcher = makeSwitcher()
         switcher.begin(mode: .allApps, frontmostPID: 100)
         switcher.cancel()
+        #expect(cancellationCount == 1)
         scans[0]([window(1), window(2)], 1)
         #expect(activated.isEmpty)
         #expect(showCount == 0)
@@ -271,6 +313,7 @@ final class WindowSwitcherTests: WindowEnumerating, SwitcherPresenting {
         switcher.begin(mode: .allApps, frontmostPID: 100)
         switcher.confirm()
         switcher.begin(mode: .currentApp, frontmostPID: 100)
+        #expect(cancellationCount == 1)
         scans[0]([window(1), window(2, pid: 200)], 1)
         #expect(activated.isEmpty)
         #expect(showCount == 0)

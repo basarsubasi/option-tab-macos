@@ -17,7 +17,7 @@ struct AXScanBudget {
     }
 
     func prepare(_ element: AXUIElement) -> Bool {
-        guard let timeout = timeout(at: ProcessInfo.processInfo.systemUptime) else { return false }
+        guard !Task.isCancelled, let timeout = timeout(at: ProcessInfo.processInfo.systemUptime) else { return false }
         return AXUIElementSetMessagingTimeout(element, timeout) == .success
     }
 }

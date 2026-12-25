@@ -4,18 +4,28 @@ import CoreGraphics
 
 /// Enumerates accessible windows on a background queue,
 /// delivering results to the main queue.
-final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
-    private let queue = DispatchQueue(label: "com.optiontab.enumerator", qos: .userInitiated)
+final class WindowEnumerator: WindowEnumerating {
+    @MainActor private var scan: Task<Void, Never>?
+
+    @MainActor func cancel() {
+        scan?.cancel()
+        scan = nil
+    }
 
     /// Enumerate all accessible windows and deliver the result on the main queue.
-    func enumerate(frontmostPID: pid_t?, completion: @escaping @MainActor (WindowScan) -> Void) {
-        queue.async {
+    @MainActor func enumerate(frontmostPID: pid_t?, completion: @escaping @MainActor (WindowScan) -> Void) {
+        // A superseded scan may be blocked in AX. Start the new focus read
+        // independently instead of queuing it behind obsolete work.
+        cancel()
+        scan = Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return }
             // Some apps never post focus-change notifications. Compare AX focus
             // before and after the scan without blocking the main thread.
             let canReadAX = AccessibilityHelper.isAccessibilityGranted
             let initialFocus = canReadAX ? frontmostPID.flatMap {
                 FocusTracker.focusedWindowID(for: $0, timeout: 0.04)
             } : nil
+            guard !Task.isCancelled else { return }
             let owners = Self.allWindowOwners()
             let options: CGWindowListOption = [.excludeDesktopElements, .optionOnScreenOnly]
             let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
@@ -24,7 +34,9 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
             let regular = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
             let apps = Self.resolvedApplications(regular) { $0.resolvedPID(owners: candidates) }
             let onScreen = WindowFilter.filterOnScreenWindows(from: list, validPIDs: Set(apps.map(\.pid)))
-            let minimized = canReadAX ? self.enumerateMinimized(apps) : []
+            guard !Task.isCancelled else { return }
+            let minimized = canReadAX ? Self.enumerateMinimized(apps) : []
+            guard !Task.isCancelled else { return }
             let finalFocus = initialFocus == nil ? nil : frontmostPID.flatMap {
                 FocusTracker.focusedWindowID(for: $0, timeout: 0.04)
             }
@@ -35,7 +47,8 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
                 minimized: minimized
             )
             let filtered = WindowFilter.filterForCurrentSpace(windows: merged, accessibilityGranted: canReadAX)
-            DispatchQueue.main.async {
+            await MainActor.run {
+                guard !Task.isCancelled else { return }
                 completion(WindowScan(windows: filtered, focusedID: focusedID, allWindowOwners: owners,
                                       focusChanged: finalFocus != nil && finalFocus != initialFocus))
             }
@@ -76,10 +89,11 @@ final class WindowEnumerator: WindowEnumerating, @unchecked Sendable {
         return windows.first { $0.pid == pid }?.id
     }
 
-    private func enumerateMinimized(_ apps: [(app: NSRunningApplication, pid: pid_t)]) -> [WindowItem] {
+    private static func enumerateMinimized(_ apps: [(app: NSRunningApplication, pid: pid_t)]) -> [WindowItem] {
         let budget = AXScanBudget(seconds: 0.15)
         var minimizedWindows: [WindowItem] = []
         for (app, pid) in apps {
+            guard !Task.isCancelled else { break }
             let appElement = AXUIElementCreateApplication(pid)
             guard budget.prepare(appElement) else { continue }
             var windowsValue: CFTypeRef?

@@ -23,7 +23,7 @@ struct WindowFilter {
         let titleBudget = AXScanBudget(seconds: 0.10)
         let canReadTitles = isAccessibilityGranted
         return windowList.compactMap { dict -> WindowItem? in
-            guard let layer = dict[kCGWindowLayer as String] as? Int, layer == 0 else { return nil }
+            guard !Task.isCancelled, let layer = dict[kCGWindowLayer as String] as? Int, layer == 0 else { return nil }
             guard let windowID = dict[kCGWindowNumber as String] as? CGWindowID else { return nil }
             guard let pid = dict[kCGWindowOwnerPID as String] as? pid_t else { return nil }
 
